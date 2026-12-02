@@ -1,11 +1,12 @@
 # Audiobookshelf ve PodSponsor
 
-HTPC’deki `podsponsor.service`, beş dakikada bir Audiobookshelf’in indirilmiş bölümlerini ve podcast etiketlerini okur. Podcast etiketleri, ilgili özelliği bağımsız olarak açar.
+HTPC’deki `podsponsor.service`, beş dakikada bir Audiobookshelf’in indirilmiş bölümlerini ve podcast etiketlerini okur. Etiketler hangi işlemlerin uygulanacağını belirler: `podsponsor` hem kırpma hem özeti açar; `podsponsor-cut` ve `podsponsor-summary` özellikleri bağımsız olarak açar.
 
-| Podcast | Kırpma | Özet |
+| Podcast | Etiket | İşlem |
 | --- | --- | --- |
-| Podcast A | `podsponsor-cut` | `podsponsor-summary` |
-| Podcast B | | `podsponsor-summary` |
+| Podcast A | `podsponsor` | Kırpma + özet |
+| Podcast B | `podsponsor-summary` | Yalnızca özet |
+| Podcast C | `podsponsor-cut` | Yalnızca kırpma |
 
 ## Kurulum ve pilot
 

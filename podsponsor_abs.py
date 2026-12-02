@@ -6,8 +6,13 @@ from pathlib import Path
 
 import httpx
 
+BOTH = "podsponsor"
 CUT = "podsponsor-cut"
 SUMMARY = "podsponsor-summary"
+
+
+def has_tag(tags, tag):
+    return tag in tags or (tag in (CUT, SUMMARY) and BOTH in tags)
 
 
 def title_key(title):

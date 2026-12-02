@@ -14,7 +14,7 @@ import httpx
 from openai import APIConnectionError, APIStatusError
 
 from podsponsor import get_audio_duration
-from podsponsor_abs import CUT, SUMMARY, Episode, file_digest
+from podsponsor_abs import BOTH, CUT, SUMMARY, Episode, file_digest, has_tag
 from podsponsor_media import (
     LLMUnavailable, ReviewRequired, SUMMARY_START, WhisperUnavailable, analyze, clean_transcript, completion,
     episode_providers, original_description, select_cuts, summary_content,
@@ -479,3 +479,18 @@ class RestartTests(unittest.TestCase):
             self.service.run(once=False, service_mode=False)
         stop_mock.assert_called_once()
         start_mock.assert_called_once()
+
+    def test_combined_podsponsor_tag_enables_cut_and_summary(self):
+        self.assertTrue(has_tag([BOTH], CUT))
+        self.assertTrue(has_tag([BOTH], SUMMARY))
+        self.assertTrue(has_tag([CUT], CUT))
+        self.assertFalse(has_tag([CUT], SUMMARY))
+        self.assertTrue(has_tag([SUMMARY], SUMMARY))
+        self.assertFalse(has_tag([SUMMARY], CUT))
+        self.api.tags = [BOTH]
+        with patch("podsponsor_service.transcribe", return_value=self.segments), self.analysis() as call:
+            self.service.process(self.queue, self.job())
+        call.assert_called_once()
+        self.assertTrue(call.call_args.kwargs["find_ads"])
+        self.assertTrue(call.call_args.kwargs["summarize"])
+        self.assertIsNone(self.job())

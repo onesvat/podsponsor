@@ -15,7 +15,7 @@ from pathlib import Path
 import httpx
 
 from podsponsor import PodsponsorConfig, get_audio_duration
-from podsponsor_abs import Audiobookshelf, CUT, SUMMARY, file_digest, file_version, sync_directory
+from podsponsor_abs import Audiobookshelf, CUT, SUMMARY, file_digest, file_version, has_tag, sync_directory
 from podsponsor_media import (
     LLMUnavailable, ReviewRequired, WhisperUnavailable, ad_hints, analyze, clean_transcript, episode_providers,
     legacy_corpus, legacy_transcript, original_description, render_clean, summary_content, transcribe, write_markdown,
@@ -47,7 +47,7 @@ class Service:
     def snapshot(self):
         for item in self.abs.podcasts():
             tags = set(item["media"]["tags"])
-            yield list(self.abs.episodes(item)), CUT in tags, SUMMARY in tags
+            yield list(self.abs.episodes(item)), has_tag(tags, CUT), has_tag(tags, SUMMARY)
 
     def refresh(self, episode, tag=None):
         item = self.abs.item(episode.podcast)
@@ -56,7 +56,7 @@ class Service:
             raise ReviewRequired(f"Yinelenen kayıt: {episode.title}")
         if len(matches) != 1 or not episode.same_record(matches[0]):
             raise ReviewRequired(f"Bölüm kaydı değişti: {episode.title}")
-        if tag and tag not in item["media"]["tags"]:
+        if tag and not has_tag(item["media"]["tags"], tag):
             raise EpisodeChanged(f"{tag} etiketi kaldırıldı")
         return matches[0]
 
@@ -162,8 +162,8 @@ class Service:
             self.finish_swap(queue, job, episode, checkpoint)
         if "scan" in checkpoint:
             self.finish_scan(queue, job, episode, checkpoint)
-        cut = CUT in tags and not job["cut_done"] and "cut" not in checkpoint
-        summary = SUMMARY in tags and (not job["summary_done"] or ("cut" in checkpoint and "summary" not in checkpoint))
+        cut = has_tag(tags, CUT) and not job["cut_done"] and "cut" not in checkpoint
+        summary = has_tag(tags, SUMMARY) and (not job["summary_done"] or ("cut" in checkpoint and "summary" not in checkpoint))
         if not (cut or summary):
             if recovering:
                 queue.checkpoint(job_id, checkpoint, complete=episode.title)
@@ -219,7 +219,7 @@ class Service:
                 repeated, acoustic = ad_hints(episode.path, segments, corpus, self.config, references)
                 # One call returns the ads and, when wanted, the summary of the remaining content.
                 original = None
-                if SUMMARY in tags:
+                if has_tag(tags, SUMMARY):
                     original = original_description(self.refresh(episode, SUMMARY).description)
                     cached = checkpoint.get("summary") or {}
                     if cached.get("ads_removed") and cached.get("original") == original:
@@ -239,7 +239,7 @@ class Service:
                 self.finish_swap(queue, job, episode, checkpoint)
                 self.finish_scan(queue, job, episode, checkpoint)
                 cut_result = f"{len(cuts)} aralık kesildi ({sum(e - s for s, e in cuts):.1f} sn)"
-                summary = SUMMARY in tags
+                summary = has_tag(tags, SUMMARY)
             else:
                 if not legacy_cut:
                     cut_result = "reklam bulunmadı"
