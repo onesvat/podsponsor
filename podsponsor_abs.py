@@ -26,6 +26,7 @@ class Episode:
     url: str
     added: float
     duration: float
+    published: float = 0.0
 
     @property
     def aliases(self):
@@ -101,7 +102,8 @@ class Audiobookshelf:
                     yield Episode(item["id"], episode["id"], episode.get("title") or path.stem,
                                   episode.get("description") or "", path, episode.get("guid") or "",
                                   (episode.get("enclosure") or {}).get("url") or "",
-                                  (episode.get("addedAt") or 0) / 1000, float(audio.get("duration") or 0))
+                                  (episode.get("addedAt") or 0) / 1000, float(audio.get("duration") or 0),
+                                  (episode.get("publishedAt") or episode.get("addedAt") or 0) / 1000)
                 break
 
     def scan(self, podcast):

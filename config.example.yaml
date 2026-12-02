@@ -50,6 +50,9 @@ service:
   staging_dir: /path/to/.podsponsor-staging
   library_roots: [/path/to/podcasts]
   archive: false
+  # schedule:
+  #   start: "01:00"
+  #   end: "08:00"
   # pilot_episode: Audiobookshelf bölüm kimliği
   # acoustic_references: ~/.config/podsponsor/acoustic.json
   audiobookshelf:

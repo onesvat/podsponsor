@@ -1,21 +1,26 @@
 import json
+import sqlite3
 import subprocess
 import tempfile
 import time
 import unittest
 from dataclasses import replace
+from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
+import httpx
+from openai import APIConnectionError, APIStatusError
+
 from podsponsor import get_audio_duration
 from podsponsor_abs import CUT, SUMMARY, Episode, file_digest
 from podsponsor_media import (
-    ReviewRequired, SUMMARY_START, WhisperUnavailable, analyze, episode_providers, original_description, select_cuts,
-    summary_content,
+    LLMUnavailable, ReviewRequired, SUMMARY_START, WhisperUnavailable, analyze, clean_transcript, completion,
+    episode_providers, original_description, select_cuts, summary_content,
 )
 from podsponsor_queue import Queue, identity_groups
-from podsponsor_service import Service
+from podsponsor_service import MAX_ERRORS, POLL_SECONDS, RETRY_WAIT_SECONDS, Service, error_message, in_schedule
 
 
 def episode(path, id="first", guid="guid", url="https://example.org/audio", added=None):
@@ -31,9 +36,13 @@ class Library:
         self.patch_error = False
         self.patch_calls = 0
         self.scan_calls = 0
+        self.duplicate_library_files = False
 
     def item(self, podcast):
-        return {"media": {"tags": self.tags}}
+        files = [{"metadata": {"path": str(self.entry.path)}}]
+        if self.duplicate_library_files:
+            files.append({"metadata": {"path": str(self.entry.path)}})
+        return {"media": {"tags": self.tags}, "libraryFiles": files}
 
     def episodes(self, item):
         return [self.entry]
@@ -99,6 +108,75 @@ class QueueTests(unittest.TestCase):
         queue.observe([([replace(first, url=second.url)], True, False)])
         self.assertIsNone(queue.pending(True))
 
+    def test_schema_migration_adds_errors_and_published_columns(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / "queue.sqlite"
+            with sqlite3.connect(db_path) as conn:
+                conn.executescript("""
+                    CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+                    CREATE TABLE jobs (
+                        id INTEGER PRIMARY KEY, podcast TEXT NOT NULL, episode TEXT NOT NULL,
+                        title TEXT NOT NULL, path TEXT NOT NULL, rss_missing INTEGER NOT NULL,
+                        archive INTEGER NOT NULL, discovered REAL NOT NULL,
+                        want_cut INTEGER NOT NULL DEFAULT 0, want_summary INTEGER NOT NULL DEFAULT 0,
+                        cut_done INTEGER NOT NULL DEFAULT 0, summary_done INTEGER NOT NULL DEFAULT 0,
+                        wake REAL NOT NULL DEFAULT 0, status TEXT NOT NULL DEFAULT '',
+                        review TEXT NOT NULL DEFAULT '', checkpoint TEXT NOT NULL DEFAULT '{}'
+                    );
+                """)
+            queue = Queue(db_path)
+            self.addCleanup(queue.close)
+            columns = {row["name"] for row in queue.db.execute("PRAGMA table_info(jobs)")}
+            self.assertIn("errors", columns)
+            self.assertIn("published", columns)
+
+    def test_pending_orders_newest_first(self):
+        queue = Queue(":memory:")
+        self.addCleanup(queue.close)
+        oldest = replace(episode(Path("/a.mp3"), "a", "g1", "u1", added=1), published=100)
+        newest = replace(episode(Path("/b.mp3"), "b", "g2", "u2", added=1), published=300)
+        middle = replace(episode(Path("/c.mp3"), "c", "g3", "u3", added=1), published=200)
+        queue.observe([([oldest, newest, middle], False, True)])
+        self.assertEqual(queue.pending(True)["episode"], "b")
+        queue.checkpoint(queue.pending(True)["id"], {}, summary_done=True)
+        self.assertEqual(queue.pending(True)["episode"], "c")
+        queue.checkpoint(queue.pending(True)["id"], {}, summary_done=True)
+        self.assertEqual(queue.pending(True)["episode"], "a")
+
+    def test_retry_clears_single_job_and_all(self):
+        queue = Queue(":memory:")
+        self.addCleanup(queue.close)
+        first = episode(Path("/a.mp3"), "a", "g1", "u1")
+        second = episode(Path("/b.mp3"), "b", "g2", "u2")
+        queue.observe([([first, second], False, True)])
+        with queue.db:
+            queue.db.execute("UPDATE jobs SET review='bozuk', errors=3 WHERE episode='a'")
+            queue.db.execute("UPDATE jobs SET status='error', wake=9999999999, errors=2 WHERE episode='b'")
+            queue.set_meta("worker_error", "hata")
+        job_a = queue.db.execute("SELECT id FROM jobs WHERE episode='a'").fetchone()["id"]
+        self.assertEqual(queue.retry(str(job_a)), 1)
+        row_a = queue.db.execute("SELECT review, status, wake, errors FROM jobs WHERE id=?", (job_a,)).fetchone()
+        self.assertEqual((row_a["review"], row_a["status"], row_a["wake"], row_a["errors"]), ("", "", 0, 0))
+        self.assertEqual(queue.meta("worker_error"), "")
+        self.assertEqual(queue.retry("all"), 1)
+        row_b = queue.db.execute("SELECT status, wake, errors FROM jobs WHERE episode='b'").fetchone()
+        self.assertEqual((row_b["status"], row_b["wake"], row_b["errors"]), ("", 0, 0))
+        with self.assertRaises(ValueError):
+            queue.retry("9999")
+
+    def test_schedule_window_and_paused_status(self):
+        self.assertTrue(in_schedule(None, datetime(2026, 12, 2, 14, 0)))
+        self.assertTrue(in_schedule({"start": "01:00", "end": "08:00"}, datetime(2026, 12, 2, 3, 30)))
+        self.assertFalse(in_schedule({"start": "01:00", "end": "08:00"}, datetime(2026, 12, 2, 13, 0)))
+        self.assertTrue(in_schedule({"start": "23:00", "end": "07:00"}, datetime(2026, 12, 2, 23, 30)))
+        self.assertTrue(in_schedule({"start": "23:00", "end": "07:00"}, datetime(2026, 12, 2, 6, 59)))
+        self.assertFalse(in_schedule({"start": "23:00", "end": "07:00"}, datetime(2026, 12, 2, 12, 0)))
+        queue = Queue(":memory:")
+        self.addCleanup(queue.close)
+        queue.observe([([episode(Path("/a.mp3"))], False, True)])
+        self.assertEqual(queue.status(False, True, in_window=True)["state"], "Kuyrukta")
+        self.assertEqual(queue.status(False, True, in_window=False)["state"], "Kuyruk bekletiliyor")
+
 
 class MediaTests(unittest.TestCase):
     def test_episode_scoped_provider_stays_with_approved_podcasts(self):
@@ -151,6 +229,52 @@ class MediaTests(unittest.TestCase):
         self.assertIn("&lt;script&gt;", description)
         self.assertEqual(original_description(description), original)
         self.assertEqual(summary_content(summary, original_description(description))[1], description)
+
+    def test_missing_word_timestamps_fall_back_to_segment_bounds(self):
+        segments = [{
+            "start": 10.0, "end": 25.0, "text": "2026 reklam bitti",
+            "words": [{"word": "2026"}, {"word": "reklam", "start": 12.0, "end": 18.0}, {"word": "bitti"}],
+        }]
+        ad = {"start_index": 0, "end_index": 0, "start_word": 0, "end_word": 2, "confidence": 0.95}
+        self.assertEqual(select_cuts([ad], segments, [], 60.0, 8.0), [(10.0, 25.0)])
+        cleaned = clean_transcript(segments, [(12.0, 18.0)])
+        self.assertEqual(cleaned, [])
+        partial = [{
+            "start": 0.0, "end": 30.0, "text": "giriş reklam çıkış",
+            "words": [
+                {"word": "giriş", "start": 0.0, "end": 5.0},
+                {"word": "reklam"},
+                {"word": "çıkış", "start": 20.0, "end": 30.0},
+            ],
+        }]
+        self.assertEqual(clean_transcript(partial, [(10.0, 15.0)]), ["giriş çıkış"])
+
+    def test_completion_classifies_unavailable_vs_bad_output(self):
+        provider = {"base_url": "http://127.0.0.1:11234/v1", "model": "qwen", "api_key": "x"}
+        request = httpx.Request("POST", "http://127.0.0.1:11234/v1/chat/completions")
+        conn_err = APIConnectionError(request=request)
+        with patch("podsponsor_media.OpenAI") as client_cls:
+            client_cls.return_value.__enter__.return_value.chat.completions.create.side_effect = conn_err
+            with self.assertRaises(LLMUnavailable):
+                completion([provider], "sys", {}, {})
+
+        resp_400 = httpx.Response(400, request=request, text="No models loaded")
+        not_loaded = APIStatusError("No models loaded", response=resp_400, body=None)
+        with patch("podsponsor_media.OpenAI") as client_cls:
+            client_cls.return_value.__enter__.return_value.chat.completions.create.side_effect = not_loaded
+            with self.assertRaises(LLMUnavailable):
+                completion([provider], "sys", {}, {})
+
+        bad_choice = SimpleNamespace(choices=[SimpleNamespace(finish_reason="length", message=SimpleNamespace(content=""))])
+        with patch("podsponsor_media.OpenAI") as client_cls:
+            client_cls.return_value.__enter__.return_value.chat.completions.create.return_value = bad_choice
+            with self.assertRaises(RuntimeError):
+                completion([provider], "sys", {}, {})
+
+    def test_error_message_formats_key_error_and_empty_messages(self):
+        self.assertEqual(error_message(KeyError("start")), "KeyError: 'start'")
+        self.assertEqual(error_message(TimeoutError()), "TimeoutError")
+        self.assertEqual(error_message(ValueError("bozuk")), "bozuk")
 
 
 class RestartTests(unittest.TestCase):
@@ -245,8 +369,77 @@ class RestartTests(unittest.TestCase):
 
     def test_whisper_outage_keeps_episode_queued(self):
         digest = file_digest(self.api.entry.path)
+        before = time.time()
         with patch("podsponsor_service.transcribe", side_effect=WhisperUnavailable("offline")):
             self.service.work(self.job())
         self.assertEqual(self.queue.status(False, True)["state"], "Whisper bekleniyor")
+        row = self.queue.db.execute("SELECT errors, wake, review FROM jobs").fetchone()
+        self.assertEqual(row["errors"], 0)
+        self.assertEqual(row["review"], "")
+        self.assertGreaterEqual(row["wake"], before + RETRY_WAIT_SECONDS - 5)
         self.assertIsNone(self.job())
         self.assertEqual(file_digest(self.api.entry.path), digest)
+
+    def test_llm_outage_keeps_episode_queued_without_incrementing_errors(self):
+        before = time.time()
+        with patch("podsponsor_service.transcribe", return_value=self.segments), \
+                patch("podsponsor_service.analyze", side_effect=LLMUnavailable("model not loaded")):
+            self.service.work(self.job())
+        self.assertEqual(self.queue.status(False, True)["state"], "LLM bekleniyor")
+        row = self.queue.db.execute("SELECT errors, wake, review FROM jobs").fetchone()
+        self.assertEqual(row["errors"], 0)
+        self.assertEqual(row["review"], "")
+        self.assertGreaterEqual(row["wake"], before + RETRY_WAIT_SECONDS - 5)
+        self.assertIsNone(self.job())
+
+    def test_persistent_error_backs_off_and_moves_to_review(self):
+        with patch("podsponsor_service.transcribe", return_value=self.segments), \
+                patch("podsponsor_service.analyze", side_effect=ValueError("LLM reklam sınırı geçersiz")):
+            for attempt in range(1, MAX_ERRORS + 1):
+                with self.queue.db:
+                    self.queue.db.execute("UPDATE jobs SET wake=0")
+                before = time.time()
+                self.service.work(self.job())
+                row = self.queue.db.execute("SELECT errors, status, wake, review FROM jobs").fetchone()
+                self.assertEqual(row["errors"], attempt)
+                if attempt < MAX_ERRORS:
+                    self.assertEqual(row["status"], "error")
+                    self.assertEqual(row["review"], "")
+                    expected_delay = POLL_SECONDS * (2 ** (attempt - 1))
+                    self.assertGreaterEqual(row["wake"], before + expected_delay - 5)
+                else:
+                    self.assertEqual(row["status"], "")
+                    self.assertEqual(row["wake"], 0)
+                    self.assertEqual(row["review"], "LLM reklam sınırı geçersiz")
+                    self.assertEqual(self.queue.meta("worker_error"), "")
+        self.assertIsNone(self.job())
+        self.assertEqual(self.queue.status(False, True)["review_count"], 1)
+
+    def test_error_count_resets_on_success(self):
+        with patch("podsponsor_service.transcribe", return_value=self.segments), \
+                patch("podsponsor_service.analyze", side_effect=ValueError("geçici hata")):
+            self.service.work(self.job())
+            with self.queue.db:
+                self.queue.db.execute("UPDATE jobs SET wake=0")
+            self.service.work(self.job())
+        self.assertEqual(self.queue.db.execute("SELECT errors FROM jobs").fetchone()["errors"], 2)
+        with self.queue.db:
+            self.queue.db.execute("UPDATE jobs SET wake=0")
+        with self.analysis():
+            self.service.work(self.job())
+        self.assertEqual(self.queue.db.execute("SELECT errors FROM jobs").fetchone()["errors"], 0)
+        self.assertIsNone(self.job())
+
+    def test_finish_scan_detects_duplicate_library_files(self):
+        self.api.duplicate_library_files = True
+        with patch("podsponsor_service.transcribe", return_value=self.segments), self.analysis():
+            self.service.work(self.job())
+        row = self.queue.db.execute("SELECT id, review, checkpoint FROM jobs").fetchone()
+        self.assertEqual(row["review"], "Audiobookshelf dosya listesinde çift girdi")
+        self.assertIn("scan", json.loads(row["checkpoint"]))
+        self.api.duplicate_library_files = False
+        self.queue.retry(str(row["id"]))
+        with self.analysis() as again:
+            self.service.work(self.job())
+        again.assert_not_called()
+        self.assertIsNone(self.job())

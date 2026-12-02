@@ -16,9 +16,11 @@ class Queue:
                 id INTEGER PRIMARY KEY, podcast TEXT NOT NULL, episode TEXT NOT NULL,
                 title TEXT NOT NULL, path TEXT NOT NULL, rss_missing INTEGER NOT NULL,
                 archive INTEGER NOT NULL, discovered REAL NOT NULL,
+                published REAL NOT NULL DEFAULT 0,
                 want_cut INTEGER NOT NULL DEFAULT 0, want_summary INTEGER NOT NULL DEFAULT 0,
                 cut_done INTEGER NOT NULL DEFAULT 0, summary_done INTEGER NOT NULL DEFAULT 0,
                 wake REAL NOT NULL DEFAULT 0, status TEXT NOT NULL DEFAULT '',
+                errors INTEGER NOT NULL DEFAULT 0,
                 review TEXT NOT NULL DEFAULT '', checkpoint TEXT NOT NULL DEFAULT '{}'
             );
             CREATE TABLE IF NOT EXISTS aliases (
@@ -29,7 +31,12 @@ class Queue:
             CREATE INDEX IF NOT EXISTS jobs_path ON jobs(podcast, path);
             CREATE INDEX IF NOT EXISTS aliases_job ON aliases(job);
         """)
+        columns = {row["name"] for row in self.db.execute("PRAGMA table_info(jobs)")}
         with self.db:
+            if "errors" not in columns:
+                self.db.execute("ALTER TABLE jobs ADD COLUMN errors INTEGER NOT NULL DEFAULT 0")
+            if "published" not in columns:
+                self.db.execute("ALTER TABLE jobs ADD COLUMN published REAL NOT NULL DEFAULT 0")
             self.db.execute("INSERT OR IGNORE INTO meta VALUES ('baseline', ?)", (str(time.time()),))
 
     def close(self):
@@ -70,11 +77,12 @@ class Queue:
                     episode = min(group, key=lambda ep: (ep.added, ep.id))
                     if not jobs:
                         job = self.db.execute("""
-                            INSERT INTO jobs(podcast, episode, title, path, rss_missing, archive, discovered)
-                            VALUES (?, ?, ?, ?, ?, ?, ?)
+                            INSERT INTO jobs(podcast, episode, title, path, rss_missing, archive, discovered, published)
+                            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                             """, (episode.podcast, episode.id, episode.title, str(episode.path),
                                   not (episode.guid and episode.url), episode.added < baseline,
-                                  min(now, max(baseline, episode.added)))).lastrowid
+                                  min(now, max(baseline, episode.added)),
+                                  episode.published or episode.added)).lastrowid
                         jobs.add(job)
                     for job in jobs:
                         current = observed.setdefault(job, {})
@@ -97,10 +105,11 @@ class Queue:
                                         (f"Yinelenen kayıt: {titles}", cut, summary, job))
                     else:
                         self.db.execute("""
-                            UPDATE jobs SET episode=?, title=?, path=?, rss_missing=?, want_cut=?, want_summary=?
+                            UPDATE jobs SET episode=?, title=?, path=?, rss_missing=?, published=?,
+                                want_cut=?, want_summary=?
                             WHERE id=?
                             """, (episode.id, episode.title, str(episode.path), not (episode.guid and episode.url),
-                                  cut, summary, job))
+                                  episode.published or episode.added, cut, summary, job))
             self.set_meta("last_poll", str(now))
             self.set_meta("poll_error", "")
 
@@ -111,19 +120,36 @@ class Queue:
               AND (? IS NULL OR episode=?)
               AND (json_type(checkpoint, '$.swap') IS NOT NULL OR json_type(checkpoint, '$.scan') IS NOT NULL
                    OR (want_cut AND NOT cut_done) OR (want_summary AND NOT summary_done))
-            ORDER BY archive, discovered, id LIMIT 1
+            ORDER BY archive, published DESC, discovered DESC, id DESC LIMIT 1
             """, (time.time(), archive, pilot, pilot, pilot)).fetchone()
 
     def checkpoint(self, job, payload, *, cut_done=None, summary_done=None, complete=None):
         with self.db:
             self.db.execute("""
                 UPDATE jobs SET checkpoint=?, cut_done=coalesce(?, cut_done),
-                    summary_done=coalesce(?, summary_done), wake=0, status='' WHERE id=?
+                    summary_done=coalesce(?, summary_done), wake=0, status='', errors=0 WHERE id=?
                 """, (json.dumps(payload, ensure_ascii=False), cut_done, summary_done, job))
             if complete is not None:
                 self.set_meta("last_completed", complete)
 
-    def status(self, active, archive, pilot=None):
+    def retry(self, target):
+        with self.db:
+            if target == "all":
+                cursor = self.db.execute(
+                    "UPDATE jobs SET review='', status='', wake=0, errors=0 WHERE review<>'' OR status='error'"
+                )
+            else:
+                job_id = int(target)
+                cursor = self.db.execute(
+                    "UPDATE jobs SET review='', status='', wake=0, errors=0 WHERE id=?",
+                    (job_id,),
+                )
+                if cursor.rowcount == 0:
+                    raise ValueError(f"İş bulunamadı: {job_id}")
+            self.set_meta("worker_error", "")
+        return cursor.rowcount
+
+    def status(self, active, archive, pilot=None, in_window=True):
         now = time.time()
         pending = self.db.execute("""
             SELECT COUNT(*), MIN(CASE WHEN NOT archive THEN discovered END),
@@ -134,17 +160,21 @@ class Queue:
             """, (archive, pilot, pilot, pilot)).fetchone()
         reviews = self.db.execute("""
             SELECT title, review FROM jobs WHERE review<>'' AND (want_cut OR want_summary)
-            ORDER BY archive, discovered, id
+            ORDER BY archive, published DESC, discovered DESC, id DESC
             """).fetchall()
         error = self.meta("poll_error") or self.meta("worker_error") or ""
         state = "Hata" if error else "Kuyruk boş"
         if active:
             state = "İşleniyor"
-        elif not error and pending[2] == "whisper":
-            state = "Whisper bekleniyor"
         elif reviews:
             state = "Hata"
-        elif not error and self.pending(archive, pilot):
+        elif not error and not in_window and pending[0]:
+            state = "Kuyruk bekletiliyor"
+        elif not error and pending[2] == "whisper":
+            state = "Whisper bekleniyor"
+        elif not error and pending[2] == "llm":
+            state = "LLM bekleniyor"
+        elif not error and in_window and self.pending(archive, pilot):
             state = "Kuyrukta"
         elif not error and pending[0]:
             state = "Kuyruk bekletiliyor"

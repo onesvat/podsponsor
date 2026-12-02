@@ -85,7 +85,7 @@ uv run podsponsor.py /path/to/audiobookshelf/podcasts/folder/
 ## Testing
 To run the test suite:
 ```bash
-PYTHONPATH=. uv run pytest tests/ -v
+uv run pytest
 ```
 
 ## License

@@ -9,6 +9,7 @@ import os
 import stat
 import subprocess
 import time
+from datetime import datetime
 from pathlib import Path
 
 import httpx
@@ -16,14 +17,16 @@ import httpx
 from podsponsor import PodsponsorConfig, get_audio_duration
 from podsponsor_abs import Audiobookshelf, CUT, SUMMARY, file_digest, file_version, sync_directory
 from podsponsor_media import (
-    ReviewRequired, WhisperUnavailable, ad_hints, analyze, clean_transcript, episode_providers, legacy_corpus,
-    legacy_transcript, original_description, render_clean, summary_content, transcribe, write_markdown,
+    LLMUnavailable, ReviewRequired, WhisperUnavailable, ad_hints, analyze, clean_transcript, episode_providers,
+    legacy_corpus, legacy_transcript, original_description, render_clean, summary_content, transcribe, write_markdown,
 )
 from podsponsor_queue import Queue, identity_groups
 
 logger = logging.getLogger(__name__)
 POLL_SECONDS = 300
 HEARTBEAT_SECONDS = 60
+RETRY_WAIT_SECONDS = 300
+MAX_ERRORS = 3
 
 
 class EpisodeChanged(Exception):
@@ -140,6 +143,8 @@ class Service:
         if file_digest(episode.path) != scan["target"]:
             raise ReviewRequired("Tarama öncesinde temiz MP3 değişti")
         self.abs.scan(episode.podcast)
+        if has_duplicate_library_files(self.abs.item(episode.podcast)):
+            raise ReviewRequired("Audiobookshelf dosya listesinde çift girdi")
         current = self.refresh(episode)
         if abs(current.duration - scan["duration"]) > 0.5:
             raise RuntimeError("Audiobookshelf yeni ses süresini henüz kaydetmedi")
@@ -225,6 +230,8 @@ class Service:
             original = original_description(current.description)
             cached = checkpoint.get("summary") or {}
             if cached.get("original") != original:
+                if cached:
+                    logger.info("%s için önbellekteki özet atlandı (açıklama değişti)", episode.title)
                 clean = clean_transcript(segments, checkpoint.get("cut", {}).get("cuts", []))
                 if not clean:
                     raise ReviewRequired("Özet için temiz transkript boş")
@@ -268,23 +275,38 @@ class Service:
         queue = Queue(self.state / "queue.sqlite")
         try:
             self.process(queue, job)
-        except (EpisodeChanged, WhisperUnavailable) as exc:
+        except (EpisodeChanged, WhisperUnavailable, LLMUnavailable) as exc:
+            if isinstance(exc, WhisperUnavailable):
+                status, delay = "whisper", RETRY_WAIT_SECONDS
+            elif isinstance(exc, LLMUnavailable):
+                status, delay = "llm", RETRY_WAIT_SECONDS
+            else:
+                status, delay = "", 60
             with queue.db:
                 queue.db.execute("UPDATE jobs SET status=?, wake=? WHERE id=?",
-                                 ("whisper" if isinstance(exc, WhisperUnavailable) else "",
-                                  time.time() + 60, job["id"]))
+                                 (status, time.time() + delay, job["id"]))
             logger.info("%s: %s", job["title"], exc)
         except Exception as exc:
-            message = f'{job["title"]}: {error_message(exc)}'
+            detail = error_message(exc)
+            message = f'{job["title"]}: {detail}'
             logger.error("%s", message)
             with queue.db:
                 queue.set_meta("last_error", message)
                 if isinstance(exc, ReviewRequired):
-                    queue.db.execute("UPDATE jobs SET review=? WHERE id=?", (str(exc), job["id"]))
+                    queue.db.execute("UPDATE jobs SET review=?, status='', wake=0 WHERE id=?",
+                                     (str(exc), job["id"]))
                 else:
-                    queue.set_meta("worker_error", message)
-                    queue.db.execute("UPDATE jobs SET status='error', wake=? WHERE id=?",
-                                     (time.time() + POLL_SECONDS, job["id"]))
+                    row = queue.db.execute("SELECT errors FROM jobs WHERE id=?", (job["id"],)).fetchone()
+                    errors = (row["errors"] if row else 0) + 1
+                    if errors >= MAX_ERRORS:
+                        queue.set_meta("worker_error", "")
+                        queue.db.execute("UPDATE jobs SET review=?, status='', wake=0, errors=? WHERE id=?",
+                                         (detail, errors, job["id"]))
+                    else:
+                        delay = POLL_SECONDS * (2 ** (errors - 1))
+                        queue.set_meta("worker_error", message)
+                        queue.db.execute("UPDATE jobs SET status='error', wake=?, errors=? WHERE id=?",
+                                         (time.time() + delay, errors, job["id"]))
         finally:
             queue.close()
 
@@ -351,18 +373,19 @@ class Service:
                 job_future.result()
                 job_future = None
                 heartbeat_after = 0
-            if job_future is None and not queue.meta("poll_error"):
+            in_window = in_schedule(self.settings.get("schedule"))
+            if job_future is None and not queue.meta("poll_error") and (once or in_window):
                 job = queue.pending(archive, pilot)
                 if job:
                     job_future = worker.submit(self.work, job)
             if now >= heartbeat_after:
-                self.publish(queue.status(job_future is not None, archive, pilot), discovery)
+                self.publish(queue.status(job_future is not None, archive, pilot, in_window=in_window), discovery)
                 discovery = False
                 heartbeat_after = now + HEARTBEAT_SECONDS
             if once:
                 if job_future is not None:
                     job_future.result()
-                print(json.dumps(queue.status(False, archive, pilot), ensure_ascii=False))
+                print(json.dumps(queue.status(False, archive, pilot, in_window=in_window), ensure_ascii=False))
                 return
             time.sleep(2)
 
@@ -431,12 +454,49 @@ class Service:
         raise ValueError("Pilot bölümü bulunamadı")
 
 
+def has_duplicate_library_files(item):
+    seen = set()
+    for entry in item.get("libraryFiles") or []:
+        path = (entry.get("metadata") or {}).get("path")
+        if not path:
+            continue
+        if path in seen:
+            return True
+        seen.add(path)
+    return False
+
+
+def parse_hhmm(value):
+    hour, minute = str(value).split(":")
+    hour, minute = int(hour), int(minute)
+    if not (0 <= hour <= 23 and 0 <= minute <= 59):
+        raise ValueError(f"Geçersiz saat biçimi: {value}")
+    return hour * 60 + minute
+
+
+def in_schedule(schedule, now=None):
+    if not schedule:
+        return True
+    start = parse_hhmm(schedule["start"])
+    end = parse_hhmm(schedule["end"])
+    if start == end:
+        return True
+    current_dt = now or datetime.now()
+    current = current_dt.hour * 60 + current_dt.minute
+    if start < end:
+        return start <= current < end
+    return current >= start or current < end
+
+
 def error_message(exc):
     if isinstance(exc, httpx.HTTPStatusError):
         return f"HTTP {exc.response.status_code} {exc.request.method} {exc.request.url.path}"
     if isinstance(exc, (httpx.TransportError, subprocess.SubprocessError)):
         return type(exc).__name__
-    return str(exc)
+    text = str(exc)
+    if isinstance(exc, KeyError) or not text:
+        return f"{type(exc).__name__}: {text}" if text else type(exc).__name__
+    return text
 
 
 def publish_mqtt(config, topic, payload, *, retain=False):
@@ -487,10 +547,20 @@ def main():
     mode.add_argument("--audit", action="store_true", help="Read the library and existing transcripts")
     mode.add_argument("--preview", metavar="EPISODE", help="Preview ad detection without editing the episode")
     mode.add_argument("--once", action="store_true", help="Poll and process at most one job")
+    mode.add_argument("--retry", metavar="JOB_ID|all", help="Clear review and error state for a job or all jobs")
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     logging.getLogger("httpx").setLevel(logging.WARNING)
     config = PodsponsorConfig(args.config)
+    if args.retry:
+        state = Path(config.data["service"]["state_dir"]).expanduser()
+        queue = Queue(state / "queue.sqlite")
+        try:
+            count = queue.retry(args.retry)
+        finally:
+            queue.close()
+        print(f"{count} iş yeniden deneme için sıfırlandı")
+        return
     api = Audiobookshelf(config.data["service"]["audiobookshelf"])
     try:
         service = Service(config, api)

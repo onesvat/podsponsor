@@ -11,7 +11,7 @@ import time
 from pathlib import Path
 
 import httpx
-from openai import OpenAI
+from openai import APIConnectionError, APIStatusError, OpenAI
 
 from podsponsor import (
     compute_keep_regions, find_repeated_segments, get_audio_duration, normalize_cut_regions,
@@ -25,6 +25,10 @@ CHROMAPRINT_STEP = 1365 / 11025
 
 
 class WhisperUnavailable(Exception):
+    pass
+
+
+class LLMUnavailable(Exception):
     pass
 
 
@@ -202,8 +206,23 @@ SUMMARY_SCHEMA = {"type": "object", "additionalProperties": False, "properties":
 SUMMARY_SCHEMA["required"] = list(SUMMARY_SCHEMA["properties"])
 
 
+def is_llm_unavailable(exc):
+    if isinstance(exc, (APIConnectionError, httpx.TransportError)):
+        return True
+    if isinstance(exc, APIStatusError):
+        if exc.status_code in {404, 429, 500, 502, 503, 504}:
+            return True
+        if exc.status_code == 400:
+            text = str(exc).lower()
+            if "model" in text and any(phrase in text for phrase in (
+                    "not loaded", "no models loaded", "not found", "failed to load", "unloaded")):
+                return True
+    return False
+
+
 def completion(providers, system, payload, schema):
     """Return (parsed JSON, call statistics) from the first provider that answers."""
+    all_unavailable = bool(providers)
     for provider in providers:
         try:
             key_file = provider.get("api_key_file")
@@ -242,7 +261,11 @@ def completion(providers, system, payload, schema):
                         stats["reasoning_tokens"], stats["cost"])
             return result, stats
         except Exception as exc:
+            if not is_llm_unavailable(exc):
+                all_unavailable = False
             logger.warning("LLM modeli %s başarısız (%s)", provider.get("model"), type(exc).__name__)
+    if all_unavailable:
+        raise LLMUnavailable("LLM sağlayıcısına erişilemiyor")
     raise RuntimeError("LLM sağlayıcıları geçerli yanıt vermedi")
 
 
@@ -302,7 +325,8 @@ def select_cuts(ads, segments, acoustic, duration, minimum):
                 continue
             if not 0 <= word_index < len(words):
                 raise ValueError("LLM kelime sınırı geçersiz")
-            times.append(float(words[word_index][edge]))
+            raw = words[word_index].get(edge)
+            times.append(segment[edge] if raw is None else float(raw))
         start, end = times
         if not 0 <= start < end <= duration + 1:
             raise ValueError("LLM reklam zamanları geçersiz")
@@ -348,8 +372,14 @@ def clean_transcript(segments, cuts):
         if not any(segment["start"] < end and segment["end"] > start for start, end in cuts):
             cleaned.append(segment["text"])
         elif words:
-            kept = [word["word"].strip() for word in words
-                    if not any(word["start"] < end and word["end"] > start for start, end in cuts)]
+            kept = []
+            for word in words:
+                w_start = segment["start"] if word.get("start") is None else word["start"]
+                w_end = segment["end"] if word.get("end") is None else word["end"]
+                if not any(w_start < end and w_end > start for start, end in cuts):
+                    text = (word.get("word") or "").strip()
+                    if text:
+                        kept.append(text)
             cleaned.append(" ".join(kept))
     return [text for text in cleaned if text]
 
