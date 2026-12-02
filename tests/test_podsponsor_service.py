@@ -443,3 +443,21 @@ class RestartTests(unittest.TestCase):
             self.service.work(self.job())
         again.assert_not_called()
         self.assertIsNone(self.job())
+
+    def test_manual_mode_ignores_schedule_logs_verbose_and_exits_when_empty(self):
+        self.service.settings["archive"] = True
+        self.service.settings["schedule"] = {"start": "02:00", "end": "08:00"}
+        with patch("podsponsor_service.in_schedule", return_value=False), \
+                patch.object(self.service, "snapshot", return_value=[([self.api.entry], True, True)]), \
+                patch("podsponsor_service.transcribe", return_value=self.segments), \
+                self.analysis(), \
+                patch("podsponsor_service.time.sleep"), \
+                self.assertLogs("podsponsor_service", level="INFO") as logs:
+            self.service.run(once=False, service_mode=False)
+        self.assertIsNone(self.job())
+        joined = "\n".join(logs.output)
+        self.assertIn("Başlıyor", joined)
+        self.assertIn("Transkript hazır", joined)
+        self.assertIn("Özet (yazıldı)", joined)
+        self.assertIn("Tamamlandı", joined)
+        self.assertIn("Manuel çalışma tamamlandı", joined)

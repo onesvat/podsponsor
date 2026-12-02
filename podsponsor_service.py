@@ -152,7 +152,7 @@ class Service:
         checkpoint["cut"] = scan
         queue.checkpoint(job["id"], checkpoint)
 
-    def process(self, queue, job):
+    def process(self, queue, job, verbose=False):
         job_id = job["id"]
         episode, tags, peers = self.load_episode(job)
         checkpoint = json.loads(job["checkpoint"])
@@ -169,6 +169,10 @@ class Service:
                 return
             raise EpisodeChanged("İşlem etiketleri artık etkin değil")
 
+        if verbose:
+            logger.info("Başlıyor [iş #%s]: %s (kırpma=%s, özet=%s)",
+                        job_id, episode.title, "evet" if cut else "hayır", "evet" if summary else "hayır")
+
         version = file_version(episode.path)
         duration = get_audio_duration(episode.path)
         if not math.isfinite(duration) or duration <= 0:
@@ -183,19 +187,28 @@ class Service:
         saved = checkpoint.get("transcript", {})
         if already_cut and saved.get("segments"):
             segments = saved["segments"]
+            transcript_source = "checkpoint"
         elif saved.get("version") == list(version):
             segments = saved["segments"]
+            transcript_source = "checkpoint"
         else:
+            transcript_source = "mevcut transkript" if legacy else "Whisper"
             segments = legacy or transcribe(episode.path, duration, self.settings["whisper"])
             if file_version(episode.path) != version:
                 raise ReviewRequired("Ses dosyası transkript alınırken değişti")
             checkpoint["transcript"] = {"version": version, "segments": segments}
             checkpoint.pop("summary", None)
             queue.checkpoint(job_id, checkpoint)
+        if verbose:
+            logger.info("Transkript hazır (%s, %s segment, süre %.1f sn)",
+                        transcript_source, len(segments), duration)
 
+        cut_result = "atlandı"
         if cut:
             cuts = []
-            if not legacy_cut:
+            if legacy_cut:
+                cut_result = "önceden kırpılmış"
+            else:
                 corpus = self.corpus(queue, episode, peers)
                 manifest = self.settings.get("acoustic_references")
                 references = json.loads(Path(manifest).expanduser().read_text()) if manifest else []
@@ -221,10 +234,14 @@ class Service:
                 self.make_swap(queue, job, episode, checkpoint, duration, cuts, version)
                 self.finish_swap(queue, job, episode, checkpoint)
                 self.finish_scan(queue, job, episode, checkpoint)
+                cut_result = f"{len(cuts)} aralık kesildi ({sum(e - s for s, e in cuts):.1f} sn)"
                 summary = SUMMARY in tags
             else:
+                if not legacy_cut:
+                    cut_result = "reklam bulunmadı"
                 queue.checkpoint(job_id, checkpoint, cut_done=True)
 
+        summary_result = "atlandı"
         if summary:
             current = self.refresh(episode, SUMMARY)
             original = original_description(current.description)
@@ -249,10 +266,22 @@ class Service:
                 self.abs.update_description(current, description)
                 if self.refresh(episode).description != description:
                     raise RuntimeError("Audiobookshelf güncel özeti döndürmedi")
+                summary_result = "yazıldı"
+            else:
+                summary_result = "zaten güncel"
+            if verbose:
+                preview = (cached["value"].get("overview") or "").strip().replace("\n", " ")
+                if len(preview) > 160:
+                    preview = preview[:157] + "..."
+                logger.info("Özet (%s): %s", summary_result, preview)
         with queue.db:
             queue.set_meta("worker_error", "")
         queue.checkpoint(job_id, checkpoint, summary_done=summary or None, complete=episode.title)
-        logger.info("Tamamlandı: %s", episode.title)
+        if verbose:
+            logger.info("Tamamlandı [iş #%s]: %s | kırpma: %s | özet: %s",
+                        job_id, episode.title, cut_result, summary_result)
+        else:
+            logger.info("Tamamlandı: %s", episode.title)
 
     def corpus(self, queue, episode, peers):
         corpus = {}
@@ -271,10 +300,10 @@ class Service:
                 corpus[path] = json.loads(row["checkpoint"])["transcript"]["segments"]
         return corpus
 
-    def work(self, job):
+    def work(self, job, verbose=False):
         queue = Queue(self.state / "queue.sqlite")
         try:
-            self.process(queue, job)
+            self.process(queue, job, verbose=verbose)
         except (EpisodeChanged, WhisperUnavailable, LLMUnavailable) as exc:
             if isinstance(exc, WhisperUnavailable):
                 status, delay = "whisper", RETRY_WAIT_SECONDS
@@ -323,31 +352,38 @@ class Service:
         except (OSError, subprocess.SubprocessError) as exc:
             logger.error("MQTT durum yayını başarısız: %s", type(exc).__name__)
 
-    def run(self, once=False):
+    def run(self, once=False, service_mode=False):
         self.state.mkdir(parents=True, exist_ok=True, mode=0o700)
         with (self.state / "worker.lock").open("a") as lock:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError as exc:
+                raise SystemExit(
+                    "Başka bir PodSponsor örneği çalışıyor. Manuel çalıştırmadan önce servisi durdurun: "
+                    "systemctl --user stop podsponsor.service"
+                ) from exc
             self.staging.mkdir(parents=True, exist_ok=True, mode=0o700)
             (self.state / "summaries").mkdir(exist_ok=True)
             queue = Queue(self.state / "queue.sqlite")
             try:
-                self.loop(queue, once)
+                self.loop(queue, once, service_mode=service_mode)
             finally:
                 queue.close()
 
-    def loop(self, queue, once):
+    def loop(self, queue, once, service_mode=False):
         with concurrent.futures.ThreadPoolExecutor(max_workers=1) as worker:
             try:
-                self.run_loop(queue, once, worker)
+                self.run_loop(queue, once, worker, service_mode=service_mode)
             finally:
                 tunnel = getattr(self, "tunnel", None)
                 if tunnel is not None and tunnel.poll() is None:
                     tunnel.terminate()
                     tunnel.wait(timeout=5)
 
-    def run_loop(self, queue, once, worker):
+    def run_loop(self, queue, once, worker, service_mode=False):
         archive = self.settings.get("archive", False)
         pilot = self.settings.get("pilot_episode")
+        verbose = not service_mode
         poll_after = heartbeat_after = tunnel_after = 0
         discovery = True
         job_future = None
@@ -365,7 +401,7 @@ class Service:
                         queue.set_meta("poll_error", message)
                         queue.set_meta("last_error", message)
                     logger.error("Audiobookshelf kontrolü başarısız: %s", message)
-                    if once:
+                    if once or not service_mode:
                         raise
                 poll_after = now + POLL_SECONDS
                 discovery = True
@@ -373,11 +409,11 @@ class Service:
                 job_future.result()
                 job_future = None
                 heartbeat_after = 0
-            in_window = in_schedule(self.settings.get("schedule"))
+            in_window = in_schedule(self.settings.get("schedule")) if service_mode else True
             if job_future is None and not queue.meta("poll_error") and (once or in_window):
                 job = queue.pending(archive, pilot)
                 if job:
-                    job_future = worker.submit(self.work, job)
+                    job_future = worker.submit(self.work, job, verbose)
             if now >= heartbeat_after:
                 self.publish(queue.status(job_future is not None, archive, pilot, in_window=in_window), discovery)
                 discovery = False
@@ -386,6 +422,11 @@ class Service:
                 if job_future is not None:
                     job_future.result()
                 print(json.dumps(queue.status(False, archive, pilot, in_window=in_window), ensure_ascii=False))
+                return
+            if not service_mode and job_future is None:
+                status = queue.status(False, archive, pilot, in_window=True)
+                logger.info("Manuel çalışma tamamlandı (durum: %s, bekleyen: %s, inceleme: %s)",
+                            status["state"], status["pending"], status["review_count"])
                 return
             time.sleep(2)
 
@@ -544,6 +585,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", default="config.yaml")
     mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--service", action="store_true", help="Run continuously in background mode respecting schedule")
     mode.add_argument("--audit", action="store_true", help="Read the library and existing transcripts")
     mode.add_argument("--preview", metavar="EPISODE", help="Preview ad detection without editing the episode")
     mode.add_argument("--once", action="store_true", help="Poll and process at most one job")
@@ -569,7 +611,7 @@ def main():
         elif args.preview:
             service.preview(args.preview)
         else:
-            service.run(args.once)
+            service.run(once=args.once, service_mode=args.service)
     finally:
         api.client.close()
 
