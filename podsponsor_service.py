@@ -354,21 +354,32 @@ class Service:
 
     def run(self, once=False, service_mode=False):
         self.state.mkdir(parents=True, exist_ok=True, mode=0o700)
-        with (self.state / "worker.lock").open("a") as lock:
-            try:
-                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except BlockingIOError as exc:
-                raise SystemExit(
-                    "Başka bir PodSponsor örneği çalışıyor. Manuel çalıştırmadan önce servisi durdurun: "
-                    "systemctl --user stop podsponsor.service"
-                ) from exc
-            self.staging.mkdir(parents=True, exist_ok=True, mode=0o700)
-            (self.state / "summaries").mkdir(exist_ok=True)
-            queue = Queue(self.state / "queue.sqlite")
-            try:
-                self.loop(queue, once, service_mode=service_mode)
-            finally:
-                queue.close()
+        stopped_service = False
+        try:
+            with (self.state / "worker.lock").open("a") as lock:
+                try:
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError as exc:
+                    if not service_mode and stop_background_service():
+                        stopped_service = True
+                        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    else:
+                        raise SystemExit(
+                            "Başka bir PodSponsor örneği çalışıyor. Manuel çalıştırmadan önce durdurun: "
+                            "systemctl --user stop podsponsor.service"
+                        ) from exc
+                self.staging.mkdir(parents=True, exist_ok=True, mode=0o700)
+                (self.state / "summaries").mkdir(exist_ok=True)
+                queue = Queue(self.state / "queue.sqlite")
+                try:
+                    self.loop(queue, once, service_mode=service_mode)
+                except KeyboardInterrupt:
+                    logger.info("Kullanıcı tarafından durduruldu")
+                finally:
+                    queue.close()
+        finally:
+            if stopped_service:
+                start_background_service()
 
     def loop(self, queue, once, service_mode=False):
         with concurrent.futures.ThreadPoolExecutor(max_workers=1) as worker:
@@ -527,6 +538,26 @@ def in_schedule(schedule, now=None):
     if start < end:
         return start <= current < end
     return current >= start or current < end
+
+
+def stop_background_service(unit="podsponsor.service"):
+    try:
+        active = subprocess.run(["systemctl", "--user", "is-active", "--quiet", unit], timeout=10)
+        if active.returncode != 0:
+            return False
+        logger.info("Arka plan servisi (%s) geçici olarak durduruluyor...", unit)
+        subprocess.run(["systemctl", "--user", "stop", unit], check=True, timeout=60)
+        return True
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def start_background_service(unit="podsponsor.service"):
+    try:
+        logger.info("Arka plan servisi (%s) yeniden başlatılıyor...", unit)
+        subprocess.run(["systemctl", "--user", "start", unit], check=True, timeout=30)
+    except (OSError, subprocess.SubprocessError) as exc:
+        logger.error("Arka plan servisi yeniden başlatılamadı: %s", error_message(exc))
 
 
 def error_message(exc):

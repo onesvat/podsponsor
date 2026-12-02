@@ -461,3 +461,20 @@ class RestartTests(unittest.TestCase):
         self.assertIn("Özet (yazıldı)", joined)
         self.assertIn("Tamamlandı", joined)
         self.assertIn("Manuel çalışma tamamlandı", joined)
+
+    def test_manual_mode_takes_over_and_restarts_background_service(self):
+        lock_file = (self.service.state / "worker.lock").open("a")
+        self.addCleanup(lock_file.close)
+        import fcntl
+        fcntl.flock(lock_file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+        def fake_stop():
+            fcntl.flock(lock_file, fcntl.LOCK_UN)
+            return True
+
+        with patch("podsponsor_service.stop_background_service", side_effect=fake_stop) as stop_mock, \
+                patch("podsponsor_service.start_background_service") as start_mock, \
+                patch.object(self.service, "snapshot", return_value=[]):
+            self.service.run(once=False, service_mode=False)
+        stop_mock.assert_called_once()
+        start_mock.assert_called_once()
