@@ -19,3 +19,9 @@ config.yaml
 # Local application state/logs
 *.log
 
+
+# Local run outputs
+runs/
+
+# Patches for private repos (Home Assistant, cloudflared)
+deploy/local/

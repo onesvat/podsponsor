@@ -355,8 +355,10 @@ class PodsponsorConfig:
         )
         self.prompt_template = llm.get("prompt", default_prompt)
         
-        self.llm_providers = llm.get("providers", [])
-        if not self.llm_providers:
+        configured = llm.get("providers", [])
+        # A provider with `enabled: false` stays in the file for later but is never called.
+        self.llm_providers = [provider for provider in configured if provider.get("enabled", True)]
+        if not configured:
             # Fallback if config is outdated
             self.llm_providers = [{
                 "base_url": llm.get("base_url", "http://localhost:11434/v1"),
@@ -654,6 +656,7 @@ def find_repeated_segments(
     sim_threshold: float,
     load_all_segments_func=None,
     fuzzy_progress_callback: FuzzyProgressCallback | None = None,
+    use_multiprocessing: bool = True,
 ) -> Dict[Path, Set[int]]:
     """Find segments that appear in multiple files (likely ads).
 
@@ -799,13 +802,14 @@ def find_repeated_segments(
             last_log = now
 
     fork_ctx = None
-    try:
-        fork_ctx = multiprocessing.get_context("fork")
-    except (ValueError, AttributeError):
-        logger.warning(
-            "Cross-file matching: 'fork' multiprocessing context is unavailable on this platform; "
-            "falling back to in-process fuzzy matching (slower)."
-        )
+    if use_multiprocessing:
+        try:
+            fork_ctx = multiprocessing.get_context("fork")
+        except (ValueError, AttributeError):
+            logger.warning(
+                "Cross-file matching: 'fork' multiprocessing context is unavailable on this platform; "
+                "falling back to in-process fuzzy matching (slower)."
+            )
 
     if fork_ctx is None:
         logger.info("Cross-file matching: running in-process across %d chunks...", len(chunks))
@@ -909,6 +913,12 @@ def analyze_with_llm(
         model = provider.get("model")
         logger.info("Calling LLM API using provider: %s (model: %s)", provider.get("base_url"), model)
 
+        # Sağlayıcı sabitleme (OpenRouter: provider.only / allow_fallbacks / quantizations)
+        extra_body = {}
+        routing = provider.get("provider_routing")
+        if isinstance(routing, dict) and routing:
+            extra_body["provider"] = routing
+
         try:
             response = client.chat.completions.create(
                 model=model,
@@ -918,6 +928,7 @@ def analyze_with_llm(
                 ],
                 temperature=0.0,
                 response_format=schema,
+                extra_body=extra_body or None,
             )
 
             response_content = response.choices[0].message.content

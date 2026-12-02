@@ -1,0 +1,23 @@
+- id: podsponsor_heartbeat_missing
+  alias: PodSponsor durum bildirimi kesildi
+  triggers:
+    - trigger: template
+      value_template: >
+        {% set heartbeat = as_timestamp(states('sensor.podsponsor_heartbeat'), default=none) %}
+        {{ heartbeat is not none and as_timestamp(now()) - heartbeat >= 900 }}
+  actions:
+    - action: notify.mobile_app_your_phone
+      data:
+        title: PodSponsor
+        message: HTPC’deki servis 15 dakikadır durum bildirmiyor.
+
+- id: podsponsor_new_episode_delayed
+  alias: PodSponsor yeni bölüm kuyrukta bekliyor
+  triggers:
+    - trigger: template
+      value_template: "{{ states('sensor.podsponsor_oldest_new_seconds') | int(0) >= 86400 }}"
+  actions:
+    - action: notify.mobile_app_your_phone
+      data:
+        title: PodSponsor
+        message: Yeni bir podcast bölümü 24 saattir kuyrukta bekliyor.

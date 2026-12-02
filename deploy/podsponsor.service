@@ -1,0 +1,14 @@
+[Unit]
+Description=PodSponsor Audiobookshelf worker
+After=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/Code/podsponsor
+ExecStart=%h/Code/podsponsor/.venv/bin/python %h/Code/podsponsor/podsponsor_service.py --config %h/.config/podsponsor/config.yaml
+Restart=on-failure
+RestartSec=15
+UMask=0077
+
+[Install]
+WantedBy=default.target

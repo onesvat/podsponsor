@@ -14,10 +14,21 @@ llm:
   # You can list multiple OpenAI-compatible API endpoints here. 
   # If the first provider hits a Rate Limit, Timeout, or API Error, the script gracefully falls back to the next one in the list.
   providers:
-    - base_url: 
-      model: 
-      api_key: 
-      timeout_seconds: 60
+    # Asıl sağlayıcı: masaüstündeki LM Studio (HTPC'den 11234 → 1234 tüneliyle).
+    # LM Studio modeli ilk istekte kendisi yükler; bağlam uzunluğu, tek yuva ve 8 bit KV önbellek
+    # modelin LM Studio varsayılan ayarında tanımlı olmalıdır (deploy/README.md).
+    - base_url: http://127.0.0.1:11234/v1
+      model: qwen/qwen3.8-27b
+      api_key: lm-studio
+      timeout_seconds: 1800
+      max_retries: 0
+    # Yedek: OpenRouter. `enabled: false` sağlayıcıyı dosyada tutar ama hiç çağırmaz.
+    - base_url: https://openrouter.ai/api/v1
+      model: deepseek/deepseek-v4.1-flash-1017
+      api_key_file: ~/.config/podsponsor/openrouter.token
+      enabled: false
+      # podcast_ids: [audiobookshelf-podcast-id]
+      timeout_seconds: 240
 
 detection:
   similarity_threshold: 0.80
@@ -32,3 +43,29 @@ backup:
   # Relative paths are resolved from each episode directory.
   # Absolute paths are used as-is.
   location: backup
+
+# Audiobookshelf hizmeti bu ayarları kullanır.
+service:
+  state_dir: ~/.local/state/podsponsor
+  staging_dir: /path/to/.podsponsor-staging
+  library_roots: [/path/to/podcasts]
+  archive: false
+  # pilot_episode: Audiobookshelf bölüm kimliği
+  # acoustic_references: ~/.config/podsponsor/acoustic.json
+  audiobookshelf:
+    url: http://127.0.0.1:13378
+    token_file: ~/.config/podsponsor/audiobookshelf.token
+    paths:
+      /podcasts: /path/to/podcasts
+  whisper:
+    url: http://127.0.0.1:18080
+    model: large-v3-turbo
+    language: tr
+    # token_file: ~/.config/podsponsor/whisper.token
+  ssh:
+    target: user@192.0.2.44
+    ports:
+      18080: 8080
+  mqtt:
+    host: 127.0.0.1
+    port: 1883

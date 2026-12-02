@@ -90,3 +90,5 @@ PYTHONPATH=. uv run pytest tests/ -v
 
 ## License
 MIT License
+
+HTPC kurulumu ve Audiobookshelf pilotu için [dağıtım adımlarına](deploy/README.md) bakın.
