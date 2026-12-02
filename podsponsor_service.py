@@ -618,7 +618,7 @@ def discovery_messages():
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--config", default="config.yaml")
+    parser.add_argument("--config", default="~/.config/podsponsor/config.yaml")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--service", action="store_true", help="Run continuously in background mode respecting schedule")
     mode.add_argument("--audit", action="store_true", help="Read the library and existing transcripts")
@@ -628,7 +628,7 @@ def main():
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     logging.getLogger("httpx").setLevel(logging.WARNING)
-    config = PodsponsorConfig(args.config)
+    config = PodsponsorConfig(str(Path(args.config).expanduser()))
     if args.retry:
         state = Path(config.data["service"]["state_dir"]).expanduser()
         queue = Queue(state / "queue.sqlite")
