@@ -457,6 +457,7 @@ class RestartTests(unittest.TestCase):
         self.assertIsNone(self.job())
         joined = "\n".join(logs.output)
         self.assertIn("Başlıyor", joined)
+        self.assertIn("podcast — first (yayın:", joined)
         self.assertIn("Transkript hazır", joined)
         self.assertIn("Özet (yazıldı)", joined)
         self.assertIn("Tamamlandı", joined)

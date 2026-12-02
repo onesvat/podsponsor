@@ -63,13 +63,14 @@ class Service:
     def load_episode(self, job):
         item = self.abs.item(job["podcast"])
         tags = item["media"]["tags"]
+        podcast_title = ((item.get("media") or {}).get("metadata") or {}).get("title") or job["podcast"]
         episodes = list(self.abs.episodes(item))
         episode = next((ep for ep in episodes if ep.id == job["episode"]), None)
         if episode is None or str(episode.path) != job["path"]:
             raise EpisodeChanged("Kuyruktaki bölüm değişti")
         if sum(episode.matches(other) for other in episodes) > 1:
             raise ReviewRequired(f"Yinelenen kayıt: {episode.title}")
-        return episode, tags, episodes
+        return episode, tags, episodes, podcast_title
 
     def make_swap(self, queue, job, episode, checkpoint, duration, cuts, input_version):
         path = episode.path
@@ -154,7 +155,7 @@ class Service:
 
     def process(self, queue, job, verbose=False):
         job_id = job["id"]
-        episode, tags, peers = self.load_episode(job)
+        episode, tags, peers, podcast_title = self.load_episode(job)
         checkpoint = json.loads(job["checkpoint"])
         recovering = "swap" in checkpoint or "scan" in checkpoint
         if "swap" in checkpoint:
@@ -170,8 +171,11 @@ class Service:
             raise EpisodeChanged("İşlem etiketleri artık etkin değil")
 
         if verbose:
-            logger.info("Başlıyor [iş #%s]: %s (kırpma=%s, özet=%s)",
-                        job_id, episode.title, "evet" if cut else "hayır", "evet" if summary else "hayır")
+            published_ts = episode.published or job["published"] or episode.added
+            published_str = datetime.fromtimestamp(published_ts).strftime("%Y-%m-%d") if published_ts else "bilinmiyor"
+            logger.info("Başlıyor [iş #%s]: %s — %s (yayın: %s, kırpma=%s, özet=%s)",
+                        job_id, podcast_title, episode.title, published_str,
+                        "evet" if cut else "hayır", "evet" if summary else "hayır")
 
         version = file_version(episode.path)
         duration = get_audio_duration(episode.path)
