@@ -271,6 +271,41 @@ class MediaTests(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 completion([provider], "sys", {}, {})
 
+    def test_completion_forwards_sampling_options_and_falls_back(self):
+        primary = {
+            "base_url": "http://127.0.0.1:11234/v1",
+            "model": "qwen/qwen3.8-27b",
+            "api_key": "x",
+            "temperature": 0.6,
+            "top_p": 0.95,
+            "presence_penalty": 1.2,
+            "max_tokens": 16384,
+            "reasoning_effort": "low",
+            "extra_body": {"chat_template_kwargs": {"enable_thinking": False}},
+        }
+        fallback = {"base_url": "https://openrouter.ai/api/v1", "model": "deepseek", "api_key": "y"}
+        bad_choice = SimpleNamespace(choices=[SimpleNamespace(finish_reason="length", message=SimpleNamespace(content=""))])
+        good_choice = SimpleNamespace(
+            choices=[SimpleNamespace(finish_reason="stop", message=SimpleNamespace(content='{"ok": true}'))],
+            model_dump=lambda: {"usage": {"prompt_tokens": 100, "completion_tokens": 20}},
+        )
+        with patch("podsponsor_media.OpenAI") as client_cls:
+            create = client_cls.return_value.__enter__.return_value.chat.completions.create
+            create.side_effect = [bad_choice, good_choice]
+            result, stats = completion([primary, fallback], "sys", {"a": 1}, {"type": "json_object"})
+        self.assertEqual(result, {"ok": True})
+        self.assertEqual(stats["model"], "deepseek")
+        first_call = create.call_args_list[0].kwargs
+        self.assertEqual(first_call["temperature"], 0.6)
+        self.assertEqual(first_call["top_p"], 0.95)
+        self.assertEqual(first_call["presence_penalty"], 1.2)
+        self.assertEqual(first_call["max_tokens"], 16384)
+        self.assertEqual(first_call["reasoning_effort"], "low")
+        self.assertEqual(first_call["extra_body"], {"chat_template_kwargs": {"enable_thinking": False}})
+        second_call = create.call_args_list[1].kwargs
+        self.assertEqual(second_call["temperature"], 0)
+        self.assertNotIn("top_p", second_call)
+
     def test_error_message_formats_key_error_and_empty_messages(self):
         self.assertEqual(error_message(KeyError("start")), "KeyError: 'start'")
         self.assertEqual(error_message(TimeoutError()), "TimeoutError")

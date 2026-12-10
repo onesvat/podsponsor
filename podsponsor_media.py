@@ -232,22 +232,27 @@ def completion(providers, system, payload, schema):
                 extra["provider"] = provider["provider_routing"]
             if "openrouter.ai" in provider.get("base_url", ""):
                 extra.setdefault("usage", {"include": True})
+            kwargs = {
+                "model": provider["model"],
+                "temperature": provider.get("temperature", 0),
+                "messages": [{"role": "system", "content": system},
+                             {"role": "user", "content": json.dumps(
+                                 payload, ensure_ascii=False, separators=(",", ":"))}],
+                "response_format": schema,
+                "max_tokens": provider.get("max_tokens"),
+                "reasoning_effort": provider.get("reasoning_effort"),
+                "extra_body": extra or None,
+            }
+            for opt in ("top_p", "presence_penalty", "frequency_penalty"):
+                if provider.get(opt) is not None:
+                    kwargs[opt] = provider[opt]
             started = time.monotonic()
             with OpenAI(base_url=provider.get("base_url"), api_key=api_key or "dummy",
                         timeout=provider.get("timeout_seconds", 600), max_retries=provider.get("max_retries", 2)) as client:
-                response = client.chat.completions.create(
-                    model=provider["model"], temperature=0,
-                    messages=[{"role": "system", "content": system},
-                              {"role": "user", "content": json.dumps(
-                                  payload, ensure_ascii=False, separators=(",", ":"))}],
-                    response_format=schema,
-                    max_tokens=provider.get("max_tokens"),
-                    reasoning_effort=provider.get("reasoning_effort"),
-                    extra_body=extra or None,
-                )
+                response = client.chat.completions.create(**kwargs)
             choice = response.choices[0]
             if choice.finish_reason != "stop" or not choice.message.content:
-                raise ValueError("LLM eksik yanıt verdi")
+                raise ValueError(f"LLM eksik yanıt verdi (finish_reason={choice.finish_reason})")
             result = json.loads(choice.message.content.strip())
             usage = response.model_dump().get("usage") or {}
             details = usage.get("completion_tokens_details") or {}
