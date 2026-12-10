@@ -21,6 +21,7 @@ from podsponsor_media import (
     legacy_corpus, legacy_transcript, original_description, render_clean, summary_content, transcribe, write_markdown,
 )
 from podsponsor_queue import Queue, identity_groups
+from podsponsor_youtube import DEFAULT_INTERVAL_HOURS, resolve_target_dir, sync_playlists
 
 logger = logging.getLogger(__name__)
 POLL_SECONDS = 300
@@ -44,10 +45,40 @@ class Service:
         if any(self.staging.is_relative_to(root) for root in self.library_roots):
             raise ValueError("Geçici dizin Audiobookshelf kütüphanesi dışında olmalı")
 
+    def youtube_tag_targets(self):
+        youtube = self.settings.get("youtube") or {}
+        playlists = [entry for entry in (youtube.get("playlists") or []) if entry.get("enabled", True)]
+        if not playlists:
+            return {}
+        library_root = Path(youtube.get("library_root") or self.library_roots[0]).expanduser().resolve()
+        targets = {}
+        for playlist in playlists:
+            tags = list(playlist.get("tags") or [])
+            if tags:
+                targets[resolve_target_dir(library_root, playlist["folder"])] = tags
+        return targets
+
+    def sync_youtube(self):
+        youtube = self.settings.get("youtube") or {}
+        if not youtube.get("playlists"):
+            return {"downloaded": 0, "scanned": False, "tagged": [], "errors": []}
+        return sync_playlists(youtube, self.library_roots, self.staging, self.state, abs_api=self.abs)
+
     def snapshot(self):
+        tag_targets = self.youtube_tag_targets()
         for item in self.abs.podcasts():
-            tags = set(item["media"]["tags"])
-            yield list(self.abs.episodes(item)), has_tag(tags, CUT), has_tag(tags, SUMMARY)
+            tags = list(item["media"]["tags"])
+            if tag_targets:
+                item_dir = self.abs.item_path(item)
+                wanted = tag_targets.get(item_dir) if item_dir is not None else None
+                if wanted:
+                    missing = [tag for tag in wanted if tag not in tags]
+                    if missing:
+                        tags.extend(missing)
+                        self.abs.update_tags(item["id"], tags)
+                        logger.info("Audiobookshelf etiketleri eklendi (%s): %s", item_dir.name, ", ".join(missing))
+            tag_set = set(tags)
+            yield list(self.abs.episodes(item)), has_tag(tag_set, CUT), has_tag(tag_set, SUMMARY)
 
     def refresh(self, episode, tag=None):
         item = self.abs.item(episode.podcast)
@@ -386,27 +417,49 @@ class Service:
                 start_background_service()
 
     def loop(self, queue, once, service_mode=False):
-        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as worker:
+        with (concurrent.futures.ThreadPoolExecutor(max_workers=1) as worker,
+              concurrent.futures.ThreadPoolExecutor(max_workers=1) as youtube_worker):
             try:
-                self.run_loop(queue, once, worker, service_mode=service_mode)
+                self.run_loop(queue, once, worker, service_mode=service_mode, youtube_worker=youtube_worker)
             finally:
                 tunnel = getattr(self, "tunnel", None)
                 if tunnel is not None and tunnel.poll() is None:
                     tunnel.terminate()
                     tunnel.wait(timeout=5)
 
-    def run_loop(self, queue, once, worker, service_mode=False):
+    def run_loop(self, queue, once, worker, service_mode=False, youtube_worker=None):
         archive = self.settings.get("archive", False)
         pilot = self.settings.get("pilot_episode")
+        youtube_cfg = self.settings.get("youtube") or {}
+        has_youtube = bool(youtube_cfg.get("playlists"))
+        youtube_interval = float(youtube_cfg.get("interval_hours", DEFAULT_INTERVAL_HOURS)) * 3600
         verbose = not service_mode
-        poll_after = heartbeat_after = tunnel_after = 0
+        poll_after = heartbeat_after = tunnel_after = youtube_after = 0
         discovery = True
         job_future = None
+        youtube_future = None
         while True:
             now = time.monotonic()
             if now >= tunnel_after:
                 self.ensure_tunnel()
                 tunnel_after = now + 30
+            if youtube_future is not None and youtube_future.done():
+                try:
+                    result = youtube_future.result()
+                    if result.get("errors"):
+                        with queue.db:
+                            queue.set_meta("last_error", result["errors"][-1])
+                    if result.get("downloaded"):
+                        poll_after = 0
+                except Exception as exc:
+                    message = f"YouTube senkronizasyonu: {error_message(exc)}"
+                    logger.error("%s", message)
+                    with queue.db:
+                        queue.set_meta("last_error", message)
+                youtube_future = None
+                youtube_after = now + youtube_interval
+            if service_mode and has_youtube and youtube_worker is not None and youtube_future is None and now >= youtube_after:
+                youtube_future = youtube_worker.submit(self.sync_youtube)
             if now >= poll_after:
                 try:
                     queue.observe(list(self.snapshot()))
@@ -624,6 +677,7 @@ def main():
     mode.add_argument("--audit", action="store_true", help="Read the library and existing transcripts")
     mode.add_argument("--preview", metavar="EPISODE", help="Preview ad detection without editing the episode")
     mode.add_argument("--once", action="store_true", help="Poll and process at most one job")
+    mode.add_argument("--sync-youtube", action="store_true", help="Sync configured YouTube playlists once")
     mode.add_argument("--retry", metavar="JOB_ID|all", help="Clear review and error state for a job or all jobs")
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
@@ -645,6 +699,8 @@ def main():
             service.audit()
         elif args.preview:
             service.preview(args.preview)
+        elif args.sync_youtube:
+            print(json.dumps(service.sync_youtube(), ensure_ascii=False))
         else:
             service.run(once=args.once, service_mode=args.service)
     finally:

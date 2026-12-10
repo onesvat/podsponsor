@@ -77,10 +77,13 @@ class Audiobookshelf:
     def get(self, route, **kwargs):
         return self.request("GET", route, **kwargs)
 
-    def podcasts(self):
+    def podcast_libraries(self):
         for library in self.get("/api/libraries")["libraries"]:
-            if library["mediaType"] != "podcast":
-                continue
+            if library["mediaType"] == "podcast":
+                yield library
+
+    def podcasts(self):
+        for library in self.podcast_libraries():
             page = 0
             while True:
                 result = self.get(f'/api/libraries/{library["id"]}/items',
@@ -90,29 +93,43 @@ class Audiobookshelf:
                 if page * 100 >= result["total"] or not result["results"]:
                     break
 
+    def scan_podcast_libraries(self):
+        for library in self.podcast_libraries():
+            self.request("POST", f'/api/libraries/{library["id"]}/scan')
+
+    def local_path(self, server_path):
+        raw = Path(server_path or ".")
+        for source, target in self.paths:
+            if not raw.is_relative_to(source):
+                continue
+            path = (target / raw.relative_to(source)).resolve()
+            if path.is_relative_to(target):
+                return path
+            break
+        return None
+
+    def item_path(self, item):
+        return self.local_path(item.get("path"))
+
     def item(self, podcast):
         return self.get(f"/api/items/{podcast}", params={"expanded": 1})
 
     def episodes(self, item):
         for episode in item["media"]["episodes"]:
             audio = episode.get("audioFile") or {}
-            server_path = Path((audio.get("metadata") or {}).get("path") or ".")
-            for source, target in self.paths:
-                if not server_path.is_relative_to(source):
-                    continue
-                path = (target / server_path.relative_to(source)).resolve()
-                if not path.is_relative_to(target):
-                    break
-                if path.suffix.lower() == ".mp3" and path.is_file() and path.stat().st_size:
-                    yield Episode(item["id"], episode["id"], episode.get("title") or path.stem,
-                                  episode.get("description") or "", path, episode.get("guid") or "",
-                                  (episode.get("enclosure") or {}).get("url") or "",
-                                  (episode.get("addedAt") or 0) / 1000, float(audio.get("duration") or 0),
-                                  (episode.get("publishedAt") or episode.get("addedAt") or 0) / 1000)
-                break
+            path = self.local_path((audio.get("metadata") or {}).get("path"))
+            if path is not None and path.suffix.lower() == ".mp3" and path.is_file() and path.stat().st_size:
+                yield Episode(item["id"], episode["id"], episode.get("title") or path.stem,
+                              episode.get("description") or "", path, episode.get("guid") or "",
+                              (episode.get("enclosure") or {}).get("url") or "",
+                              (episode.get("addedAt") or 0) / 1000, float(audio.get("duration") or 0),
+                              (episode.get("publishedAt") or episode.get("addedAt") or 0) / 1000)
 
     def scan(self, podcast):
         self.request("POST", f"/api/items/{podcast}/scan")
+
+    def update_tags(self, podcast, tags):
+        self.request("PATCH", f"/api/items/{podcast}/media", json={"tags": list(tags)})
 
     def update_description(self, episode, description):
         self.request("PATCH", f"/api/podcasts/{episode.podcast}/episode/{episode.id}",

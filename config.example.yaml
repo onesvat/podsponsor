@@ -72,3 +72,15 @@ service:
   mqtt:
     host: 127.0.0.1
     port: 1883
+  # YouTube oynatma listelerini yalnızca ses (MP3) olarak podcast kütüphanesine indirir.
+  # youtube:
+  #   interval_hours: 6
+  #   language: tr
+  #   audio_quality: 128K
+  #   # library_root: /path/to/podcasts
+  #   # cookies_file: ~/.config/podsponsor/youtube-cookies.txt
+  #   playlists:
+  #     - folder: "Historik - Emrah Safa Gürkan"
+  #       url: "https://www.youtube.com/playlist?list=PL3MElxXutU66YOZG8EzzLryYg7HYNhGrw"
+  #       tags: [podsponsor-summary]
+  #       # max_items: 10

@@ -29,6 +29,7 @@ Podsponsor abandons single-pass processing for a smarter, two-phase pipeline:
 - **Multi-Provider LLM Fallback 🔄**: Define a list of API providers (OpenAI, Ollama, synthetic.new, etc). If one hits a rate limit or times out, Podsponsor instantly fails over to the next provider.
 - **Automatic Summarization 📝**: Generates a beautiful `.md` summary of the podcast episode in your language of choice.
 - **Resume Capability 💾**: Tracks processing state per episode in `<episode>.podsponsor.json`.
+- **YouTube Playlists 🎬**: Downloads configured YouTube playlists as audio-only `.mp3` episodes into the Audiobookshelf podcast library and tags them; see `deploy/README.md`.
 
 ## 🚀 Installation
 

@@ -80,6 +80,20 @@ Pilot sırasında doğrulanan reklam ve jingle kesitlerinin referanslarını `se
 
 Yalnızca özet etiketli bir podcastte pilotu yürütürken öncesi ve sonrası SHA-256 özetlerini karşılaştırın. Arşivi başlatmak için `pilot_episode` satırını kaldırın, `archive: true` ayarlayın ve servisi yeniden başlatın.
 
+## YouTube oynatma listeleri
+
+`service.youtube.playlists` altında tanımlanan YouTube oynatma listeleri `podsponsor.service` tarafından periyodik olarak (`interval_hours`, varsayılan 6 saat) yalnızca ses (`.mp3`) biçiminde `library_roots` içindeki ilgili klasöre indirilir. İndirme geçici olarak `staging_dir/youtube` altında yapılır; yalnızca tamamlanan MP3 dosyaları podcast klasörüne taşınır.
+
+- İndirilen video kimlikleri `~/.local/state/podsponsor/youtube-archive.txt` dosyasında tutulur; böylece sonraki kontrollerde yalnızca yeni eklenen videolar indirilir ve silinen bölümler tekrar çekilmez.
+- `language: tr` (varsayılan) ile YouTube başlık ve açıklamaları Türkçe çekilir.
+- Yeni dosya indiğinde Audiobookshelf podcast kütüphanesi taranır ve listede tanımlı `tags` (ör. `podsponsor-summary`) ilgili podcast öğesine otomatik eklenir.
+- Elle hemen çalıştırmak için:
+
+```bash
+cd ~/Code/podsponsor
+.venv/bin/python podsponsor_service.py --config ~/.config/podsponsor/config.yaml --sync-youtube
+```
+
 ## Home Assistant
 
 `podsponsor-ha-automations.yaml` dosyasını Home Assistant deposundaki `otomasyon/podsponsor.yaml` yoluna kopyalayın ve `notify.mobile_app_your_phone` yerine kendi bildirim servisinizi yazın. Paneldeki `sensor.podsponsor_*` satırları için yerel `deploy/local/home-assistant-panel.patch` yamasını aynı depoda uygulayın (bu dizin depoya eklenmez). Yapılandırma kontrolünden sonra otomasyonları yeniden yükleyin. Durum ve MQTT keşif ayarları ilk yayınla görünür. Telefon bildirimi, son durum yayını 15 dakikayı geçtiğinde veya bekleyen yeni bölümün yaşı 24 saate ulaştığında tetiklenir.
