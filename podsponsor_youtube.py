@@ -25,6 +25,12 @@ BENIGN_ERROR_FRAGMENTS = (
     "this video is not available",
     "has been removed",
     "members-only content",
+    # yt-dlp localises these messages for the extractor language (lang=tr above).
+    "gizli video",
+    "video kullanılamıyor",
+    "bu video mevcut değil",
+    "kaldırıldı",
+    "üyelere özel",
 )
 
 

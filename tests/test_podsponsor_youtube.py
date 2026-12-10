@@ -164,3 +164,45 @@ service:
     assert cut is False
     assert summary is True
     assert abs_api.updated_tags == [("pod-yt-1", ["podsponsor-summary"])]
+
+
+def _run_with_stderr(tmp_path, stderr):
+    library = tmp_path / "podcasts"
+    staging = tmp_path / "staging"
+    library.mkdir()
+    staging.mkdir()
+
+    def fake_runner(cmd, check=False, capture_output=True, text=True):
+        return SimpleNamespace(returncode=1, stdout="", stderr=stderr)
+
+    return sync_playlists(
+        {
+            "language": "tr",
+            "playlists": [
+                {
+                    "folder": "Historik - Emrah Safa Gürkan",
+                    "url": "https://www.youtube.com/playlist?list=PL3MElxXutU66YOZG8EzzLryYg7HYNhGrw",
+                }
+            ],
+        },
+        [library],
+        staging,
+        tmp_path / "state",
+        abs_api=None,
+        runner=fake_runner,
+    )
+
+
+def test_sync_playlists_ignores_localised_private_video_error(tmp_path):
+    result = _run_with_stderr(
+        tmp_path,
+        "ERROR: [youtube] G0J_9p91lx0: Gizli video. Bu videonun sahibi size erişim "
+        "hakkı verdiyse lütfen oturum açın.\n",
+    )
+    assert result["downloaded"] == 0
+    assert result["errors"] == []
+
+
+def test_sync_playlists_keeps_unexpected_localised_error(tmp_path):
+    result = _run_with_stderr(tmp_path, "ERROR: [youtube] abc: Bilinmeyen bir hata oluştu\n")
+    assert result["errors"] == ["Historik - Emrah Safa Gürkan: ERROR: [youtube] abc: Bilinmeyen bir hata oluştu"]
