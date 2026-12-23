@@ -16,20 +16,17 @@ HTPC’de bu depoyu `~/Code/podsponsor` altında tutun. `uv sync --locked --no-d
 
 LLM sağlayıcısının anahtarı `api_key_file` ile ayrı bir dosyadan okunabilir. Bir sağlayıcıyı belirli podcastlerle sınırlamak için sağlayıcı ayarında `podcast_ids` listesine Audiobookshelf podcast kimliklerini girin. `enabled: false` bir sağlayıcıyı ayarda tutar ama hiç çağırmaz.
 
-**Yerel model (LM Studio)**
+**Yerel model (llama-server)**
 
-Asıl sağlayıcı, masaüstündeki LM Studio’da `qwen/qwen3.8-27b` modelidir. Servis modeli yüklemez; LM Studio ilk istekte modeli kendi varsayılan ayarıyla yükler ve bir saat boşta kalınca kaldırır. Bu varsayılan, masaüstünde `~/.lmstudio/.internal/user-concrete-model-default-config/qwen/qwen3.8-27b.json` dosyasındadır:
+Asıl sağlayıcı, masaüstündeki llama-server’da `qwen/qwen3.8-27b` modelidir. Servis modeli yüklemez; llama-server ilk istekte modeli kayıtlı ayarıyla yükler ve on dakika boşta kalınca kaldırır. Ayar masaüstündeki `local-ai` deposundadır (`llama-server/models.ini`). Uzun bölümler yaklaşık 40 bin token tutabildiği için modelin ayarı “Uzun” kalmalıdır: 64 bin context, 8 bit KV cache, tek paralel istek. Değiştiyse masaüstünde:
 
-```json
-{"preset": "", "operation": {"fields": []}, "load": {"fields": [
-  {"key": "llm.load.contextLength", "value": 65536},
-  {"key": "llm.load.numParallelSessions", "value": 1},
-  {"key": "llm.load.llama.flashAttention", "value": true},
-  {"key": "llm.load.llama.kCacheQuantizationType", "value": {"checked": true, "value": "q8_0"}},
-  {"key": "llm.load.llama.vCacheQuantizationType", "value": {"checked": true, "value": "q8_0"}}]}}
+```bash
+local-ai llm load qwen/qwen3.8-27b --preset long
 ```
 
-Bu ayarla model, Whisper sunucusuyla birlikte 24 GB VRAM’li bir GPU’da yaklaşık 23,5 GB kullanır. Varsayılan dört paralel oturumla 64 bin bağlam belleğe sığmaz. Uzun bölümler yaklaşık 40 bin token tutabilir.
+Context istekle değiştirilemez; sığmayan istek hata alır. Bu ayarla model yaklaşık 18,5 GB VRAM ister. Servisin isteği masaüstünde yüklü modelleri çıkarmaz: yer yetmezse modelin bir kısmı RAM’de çalışır, yanıt yavaşlar ve `timeout_seconds` aşılabilir. Masaüstü on dakika kullanılmayınca sohbet modelleri çıkar ve yer açılır.
+
+Modelleri tek bir bölümde karşılaştırmak için masaüstünde `deploy/llm_bench.py` çalıştırılır.
 
 **Salt okunur envanter**
 
