@@ -1,68 +1,45 @@
-# Audiobookshelf ve PodSponsor
+# Running PodSponsor with Audiobookshelf
 
-HTPC’deki `podsponsor.service`, beş dakikada bir Audiobookshelf’in indirilmiş bölümlerini ve podcast etiketlerini okur. Etiketler hangi işlemlerin uygulanacağını belirler: `podsponsor` hem kırpma hem özeti açar; `podsponsor-cut` ve `podsponsor-summary` özellikleri bağımsız olarak açar.
+`podsponsor.service` checks Audiobookshelf every five minutes for downloaded episodes and reads the tags of each podcast. The tags decide what happens:
 
-| Podcast | Etiket | İşlem |
-| --- | --- | --- |
-| Podcast A | `podsponsor` | Kırpma + özet |
-| Podcast B | `podsponsor-summary` | Yalnızca özet |
-| Podcast C | `podsponsor-cut` | Yalnızca kırpma |
+| Tag | Action |
+| --- | --- |
+| `podsponsor` | Cut ads and write a summary |
+| `podsponsor-cut` | Cut ads only |
+| `podsponsor-summary` | Write a summary only |
 
-## Kurulum ve pilot
+Log messages, status values and review reasons of the service are currently in Turkish.
 
-HTPC’de bu depoyu `~/Code/podsponsor` altında tutun. `uv sync --locked --no-default-groups` yalnızca servis bağımlılıklarını kurar. Manuel komut için olağan `uv sync --locked` yerel WhisperX bağımlılıklarını da kurar.
+## Setup
 
-`config.example.yaml` dosyasındaki `service` bölümünü `~/.config/podsponsor/config.yaml` içine alın. Ayrı bir Audiobookshelf API anahtarını `~/.config/podsponsor/audiobookshelf.token` dosyasında saklayın ve izinlerini `0600` yapın. Tarama için yönetici yetkisi gerekir. Whisper modeli ve SSH port eşlemesi örnekteki gibi yapılandırılabilir. `staging_dir` kütüphanenin dışında, bölüm dosyalarıyla aynı dosya sisteminde olmalı.
+1. Clone the repository on the machine that can write to the podcast library. The unit file expects `~/Code/podsponsor`; edit its paths for another location.
+2. Run `uv sync --locked --no-default-groups`. This installs only what the service needs; a plain `uv sync --locked` also installs WhisperX for the manual command.
+3. Copy `config.example.yaml` to `~/.config/podsponsor/config.yaml` and edit the `llm` and `service` sections.
+4. Create an Audiobookshelf API key with admin rights (needed for scans) and save it as `~/.config/podsponsor/audiobookshelf.token` with mode `0600`.
 
-LLM sağlayıcısının anahtarı `api_key_file` ile ayrı bir dosyadan okunabilir. Bir sağlayıcıyı belirli podcastlerle sınırlamak için sağlayıcı ayarında `podcast_ids` listesine Audiobookshelf podcast kimliklerini girin. `enabled: false` bir sağlayıcıyı ayarda tutar ama hiç çağırmaz.
+Notes on the settings:
 
-**Yerel model (llama-server)**
+- `service.whisper.url` is an OpenAI-compatible transcription server.
+- `service.staging_dir` must be outside the library but on the same file system as the episodes.
+- `service.ssh` is optional. It forwards local ports to another machine, such as one with a GPU, only while a job runs, so that machine can sleep the rest of the time.
+- `llm.summary_language` sets the language of the summaries. Headings are available in English and Turkish; other languages get English headings.
+- `api_key_file` reads a provider's key from a separate file. `podcast_ids` limits a provider to certain Audiobookshelf podcasts. `enabled: false` keeps a provider in the file without calling it.
 
-Asıl sağlayıcı, masaüstündeki llama-server’da `qwen/qwen3.8-27b` modelidir. Servis modeli yüklemez; llama-server ilk istekte modeli kayıtlı ayarıyla yükler ve on dakika boşta kalınca kaldırır. Ayar masaüstündeki `local-ai` deposundadır (`llama-server/models.ini`). Uzun bölümler yaklaşık 40 bin token tutabildiği için modelin ayarı “Uzun” kalmalıdır: 64 bin context, 8 bit KV cache, tek paralel istek. Değiştiyse masaüstünde:
+### Local models
 
-```bash
-local-ai llm load qwen/qwen3.8-27b --preset long
-```
+The service does not load models; the server has to do that when a request arrives. Long episodes can need about 40,000 tokens, so set the context length on the server accordingly. When the server cannot be reached, the job waits and is tried again.
 
-Context istekle değiştirilemez; sığmayan istek hata alır. Bu ayarla model yaklaşık 18,5 GB VRAM ister. Servisin isteği masaüstünde yüklü modelleri çıkarmaz: yer yetmezse modelin bir kısmı RAM’de çalışır, yanıt yavaşlar ve `timeout_seconds` aşılabilir. Masaüstü on dakika kullanılmayınca sohbet modelleri çıkar ve yer açılır.
+`deploy/llm_bench.py` compares models on one episode, using the same calls as the service.
 
-Modelleri tek bir bölümde karşılaştırmak için masaüstünde `deploy/llm_bench.py` çalıştırılır.
+## Pilot
 
-**Salt okunur envanter**
-
-```bash
-cd ~/Code/podsponsor
-.venv/bin/python podsponsor_service.py --config ~/.config/podsponsor/config.yaml --audit
-```
-
-## Kopya bölümler
-
-Audiobookshelf’te aynı bölüm üç yoldan ikinci kez kaydedilmişti:
-
-1. `GET /api/podcasts/<id>/checknew` yeni bölümleri bulur **ve indirir**. Ardından aynı bölümleri `POST /api/podcasts/<id>/download-episodes` ile göndermek her bölümü `(uuid)` ekli adla ikinci kez indirir. Yalnızca `checknew` kullanın.
-2. Bir bölüm API ile `hard=1` olmadan silinirse dosya diskte kalır ve sonraki tarama onu RSS’siz yeni bölüm olarak geri ekler.
-3. Yerinde yeniden yazılan bir dosya, öğenin `libraryFiles` listesine iki kez girebilir. Tarama bundan, RSS’li bir bölümün kullandığı dosya için RSS’siz ikinci bir bölüm üretir ve dosyanın etiketlerinden başlığı ve açıklamayı yeniden okuyarak özeti silebilir. Bu kayıt API ile silinirse paylaşılan dosyanın girdisi de silinir ve sonraki tarama kaydı yeniden oluşturur.
-
-Servis, RSS’li bir bölümle aynı başlığı taşıyan RSS’siz bölümü işlemez ve “Yinelenen kayıt” incelemesine bırakır. Temizlik için iki araç vardır; ikisi de `--apply` olmadan yalnızca rapor verir ve servis dururken çalıştırılmalıdır:
+Look at the library without changing anything:
 
 ```bash
-# Aynı başlıklı RSS’li ve RSS’siz kayıt çifti: RSS’li kayıt kalır. Eski kesici RSS kopyasından
-# belirgin biçimde daha çok ses kesmişse diğer kopyanın sesi RSS kaydının dosya adına taşınır.
-# Ayrılan dosyalar silinmez, kütüphane dışındaki çöp klasörüne taşınır.
-PYTHONPATH=. .venv/bin/python deploy/dedupe_episodes.py --config ~/.config/podsponsor/config.yaml \
-  --database /path/to/audiobookshelf/config/absdatabase.sqlite \
-  --queue ~/.local/state/podsponsor/queue.sqlite --trash /path/to/.podsponsor-trash
-
-# Çift libraryFiles girdileri ve RSS’li bir bölümle aynı dosyayı gösteren RSS’siz bölümler.
-# Audiobookshelf konteynerini kısa süre durdurur ve veritabanının yedeğini alır.
-python3 deploy/abs_repair_library_files.py \
-  --database /path/to/audiobookshelf/config/absdatabase.sqlite \
-  --backup-dir /path/to/.podsponsor-trash
+.venv/bin/python podsponsor_service.py --audit
 ```
 
-**Pilot**
-
-`service.pilot_episode` değerini seçilen Audiobookshelf bölüm kimliğiyle doldurun ve `service.archive` ayarını `false` tutun. `--preview EPISODE` mevcut transkript üzerinde kesim adaylarını gösterir. LLM masaüstündeyse ön izleme sırasında ilgili SSH portu erişilebilir olmalı.
+Set `service.pilot_episode` to an Audiobookshelf episode id and keep `service.archive: false`. `--preview EPISODE` shows the proposed cuts for an existing transcript; servers reached through `service.ssh` must be reachable at that time. Then start the service:
 
 ```bash
 install -m 644 deploy/podsponsor.service ~/.config/systemd/user/podsponsor.service
@@ -71,38 +48,54 @@ systemctl --user enable --now podsponsor.service
 journalctl --user -u podsponsor.service -f
 ```
 
-Ses değişiminden sonra Audiobookshelf’te oynatmayı, ileri sarmayı, sürenin değiştiğini, aynı bölüm ve dinleme kaydının durduğunu ve açıklamada tek özet olduğunu kontrol edin. RSS kontrolü ve servis yeniden başlatması sonrasında aynı bölümün tek kayıt ve tek özetle kaldığını doğrulayın.
+After the audio changes, check playback, seeking and the new duration in Audiobookshelf, that the episode and its listening progress are still there, and that the description holds one summary. For a summary-only podcast, compare the SHA-256 of the audio file before and after.
 
-Pilot sırasında doğrulanan reklam ve jingle kesitlerinin referanslarını `service.acoustic_references` ile gösterilen JSON dosyasına alın. Her kayıtta `name`, `kind` (`ad` veya `jingle`), saniye cinsinden `duration` ve `podsponsor_media.fingerprint` çıktısı `fingerprint` bulunur. Jingle, tek başına kesim üretmez.
+To process the existing archive, remove `pilot_episode`, set `archive: true` and restart the service.
 
-Yalnızca özet etiketli bir podcastte pilotu yürütürken öncesi ve sonrası SHA-256 özetlerini karşılaştırın. Arşivi başlatmak için `pilot_episode` satırını kaldırın, `archive: true` ayarlayın ve servisi yeniden başlatın.
+Fingerprints of confirmed ads and jingles can be added to the JSON file named in `service.acoustic_references`. Each entry has `name`, `kind` (`ad` or `jingle`), `duration` in seconds and `fingerprint`, the output of `podsponsor_media.fingerprint`. A jingle alone never causes a cut.
 
-## YouTube oynatma listeleri
+## Duplicate episodes
 
-`service.youtube.playlists` altında tanımlanan YouTube oynatma listeleri `podsponsor.service` tarafından periyodik olarak (`interval_hours`, varsayılan 6 saat) yalnızca ses (`.mp3`) biçiminde `library_roots` içindeki ilgili klasöre indirilir. İndirme geçici olarak `staging_dir/youtube` altında yapılır; yalnızca tamamlanan MP3 dosyaları podcast klasörüne taşınır.
+Audiobookshelf can store the same episode twice:
 
-- İndirilen video kimlikleri `~/.local/state/podsponsor/youtube-archive.txt` dosyasında tutulur; böylece sonraki kontrollerde yalnızca yeni eklenen videolar indirilir ve silinen bölümler tekrar çekilmez.
-- `language: tr` (varsayılan) ile YouTube başlık ve açıklamaları Türkçe çekilir.
-- Yeni dosya indiğinde Audiobookshelf podcast kütüphanesi taranır ve listede tanımlı `tags` (ör. `podsponsor-summary`) ilgili podcast öğesine otomatik eklenir.
-- Elle hemen çalıştırmak için:
+1. `GET /api/podcasts/<id>/checknew` finds new episodes **and downloads them**. Sending the same episodes to `POST /api/podcasts/<id>/download-episodes` downloads each one again with a `(uuid)` suffix. Use only `checknew`.
+2. If an episode is deleted through the API without `hard=1`, the file stays on disk and the next scan adds it back as an episode without a feed.
+3. A file rewritten in place can appear twice in the item's `libraryFiles`. A scan then creates a second, feedless episode for the same file, and re-reading the file's tags can remove the summary. Deleting that record through the API also removes the entry of the shared file, so the next scan creates it again.
+
+The service does not process a feedless episode with the same title as a feed episode; it marks it for review. Two tools clean up. Both only report unless `--apply` is given, and the service must be stopped:
 
 ```bash
-cd ~/Code/podsponsor
-.venv/bin/python podsponsor_service.py --config ~/.config/podsponsor/config.yaml --sync-youtube
+# Pairs with the same title: the feed episode stays. If an older cut removed clearly more audio from
+# the other copy, that audio moves to the feed episode's file name. Files go to the trash folder.
+PYTHONPATH=. .venv/bin/python deploy/dedupe_episodes.py --config ~/.config/podsponsor/config.yaml \
+  --database /path/to/audiobookshelf/config/absdatabase.sqlite \
+  --queue ~/.local/state/podsponsor/queue.sqlite --trash /path/to/.podsponsor-trash
+
+# Double libraryFiles entries and feedless episodes that share a file with a feed episode.
+# Stops the Audiobookshelf container for a moment and backs up its database.
+python3 deploy/abs_repair_library_files.py \
+  --database /path/to/audiobookshelf/config/absdatabase.sqlite \
+  --backup-dir /path/to/.podsponsor-trash
 ```
+
+## YouTube playlists
+
+Playlists under `service.youtube.playlists` are downloaded as audio-only MP3 files into their folder in `library_roots`, every `interval_hours` (default 6). Downloads run in `staging_dir/youtube`; only finished files move to the podcast folder.
+
+- Downloaded video ids are kept in `~/.local/state/podsponsor/youtube-archive.txt`, so deleted episodes are not fetched again.
+- `language` asks YouTube for titles and descriptions in that language. Without it, YouTube decides.
+- After a download the library is scanned and the listed `tags` are added to the podcast.
+
+Run it once by hand with `.venv/bin/python podsponsor_service.py --sync-youtube`.
 
 ## Home Assistant
 
-`podsponsor-ha-automations.yaml` dosyasını Home Assistant deposundaki `otomasyon/podsponsor.yaml` yoluna kopyalayın ve `notify.mobile_app_your_phone` yerine kendi bildirim servisinizi yazın. Paneldeki `sensor.podsponsor_*` satırları için yerel `deploy/local/home-assistant-panel.patch` yamasını aynı depoda uygulayın (bu dizin depoya eklenmez). Yapılandırma kontrolünden sonra otomasyonları yeniden yükleyin. Durum ve MQTT keşif ayarları ilk yayınla görünür. Telefon bildirimi, son durum yayını 15 dakikayı geçtiğinde veya bekleyen yeni bölümün yaşı 24 saate ulaştığında tetiklenir.
+With `service.mqtt` set, the service publishes its status and creates `sensor.podsponsor_*` through MQTT discovery. `podsponsor-ha-automations.yaml` has two example automations: no status for 15 minutes, and a new episode waiting for 24 hours. Replace `notify.mobile_app_your_phone` with your own notification service.
 
-## Telefon erişimi
+## Behind a Cloudflare tunnel
 
-HTPC’nin Cloudflare tünel ayarına `audiobookshelf.example.com` → `http://127.0.0.1:13378` rotasını ekleyin (yerel yama: `deploy/local/audiobookshelf-ingress.patch`). Ardından HTPC’nin mevcut `scripts/cloudflared-ingress/ingress.py` aracını önce kuru çalıştırın. Çıktı yalnızca bu rotayı ve ona ait DNS kaydını eklemeli.
+Audiobookshelf limits login attempts by client address. `cloudflare-header-rule.py` checks the rule that removes client-supplied address headers for one hostname, and adds it with `--apply`; Cloudflare then sets `X-Forwarded-For` to the address it sees. Give the hostname with `--host` and the zone id with `--zone`. The API token needs the Zone Transform Rules Write permission. See the [Cloudflare documentation](https://developers.cloudflare.com/rules/transform/request-header-modification/).
 
-`cloudflare-header-rule.py`, yalnızca Audiobookshelf alan adına uygulanan IP başlığı kuralını doğrular. Kural yoksa `--apply` ile eklenebilir. Alan adı `--host audiobookshelf.example.com`, bölge kimliği `--zone` ile verilir. Bunun için ilgili alanda Zone Transform Rules Write yetkili anahtar gerekir. Cloudflare, kaldırılan `X-Forwarded-For` başlığını kendi gördüğü istemci IP’siyle yeniden ekler. [Cloudflare başlık kuralları](https://developers.cloudflare.com/rules/transform/request-header-modification/)
+## Undo
 
-Kural etkin ve doğrulanmışsa tünel değişikliğini HTPC’nin mevcut aracıyla uygulayın. Mobil veriden HTTPS, anonim kütüphane isteğinde `401`, gerçek istemci IP’sine göre `429`, uygulamada giriş, özet, oynatma ve ileri sarma kontrol edilir.
-
-## Geri alma
-
-Otomasyonu durdurmak için `systemctl --user disable --now podsponsor.service` komutunu kullanın. Gerekirse özgün ses, kullanıcı isteğiyle RSS ses adresinden tekrar indirilir. Açık dosya değişimlerinin durumu SQLite kaydında, özetler `~/.local/state/podsponsor/summaries` dizinindedir. Dış erişimi kapatmak için yalnızca Audiobookshelf tünel rotasını ve ona ait DNS kaydını kaldırın.
+Stop the service with `systemctl --user disable --now podsponsor.service`. The original audio can be downloaded again from the feed. The state of running file replacements is in the SQLite queue, and summaries are kept in `~/.local/state/podsponsor/summaries`.

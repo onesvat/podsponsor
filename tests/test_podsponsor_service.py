@@ -8,7 +8,7 @@ from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import httpx
 from openai import APIConnectionError, APIStatusError
@@ -210,6 +210,14 @@ class MediaTests(unittest.TestCase):
         self.assertNotIn("ADVERTISEMENTS", system)
         self.assertEqual(payload["transcript"], ["Bölüm"])
 
+    def test_summary_follows_the_configured_language(self):
+        value = {"overview": "o", "takeaways": ["t"], "references": ["r"]}
+        with patch("podsponsor_media.completion", return_value=({"summary": value}, {})) as call:
+            analyze([], "Title", "", ["Text"], find_ads=False, summarize=True, language="German")
+        self.assertIn("written in German", call.call_args.args[1])
+        self.assertIn("## Key takeaways", summary_content(value, "", "German")[0])
+        self.assertIn("## Akılda kalacak noktalar", summary_content(value, "", "Turkish")[0])
+
     def test_thresholds_and_jingle(self):
         segments = [{"start": 0, "end": 20}]
         ad = {"start_index": 0, "end_index": 0, "start_word": None, "end_word": None, "confidence": .80}
@@ -325,7 +333,7 @@ class RestartTests(unittest.TestCase):
         self.api = Library(episode(path), [CUT, SUMMARY])
         settings = {"state_dir": str(root), "staging_dir": str(root / "staging"),
                     "library_roots": [str(library)], "whisper": {}}
-        self.service = Service(SimpleNamespace(data={"service": settings}, llm_providers=[], min_ad_duration=8.0), self.api)
+        self.service = Service(SimpleNamespace(data={"service": settings}, llm_providers=[], min_ad_duration=8.0, summary_lang="Turkish"), self.api)
         self.service.staging.mkdir()
         (root / "summaries").mkdir()
         self.db = root / "queue.sqlite"
@@ -478,6 +486,27 @@ class RestartTests(unittest.TestCase):
             self.service.work(self.job())
         again.assert_not_called()
         self.assertIsNone(self.job())
+
+    def test_tunnel_is_open_only_while_a_job_runs(self):
+        self.service.settings["archive"] = True
+        events = []
+        with patch.object(self.service, "snapshot", return_value=[([self.api.entry], True, True)]), \
+                patch.object(self.service, "ensure_tunnel", side_effect=lambda: events.append("open")), \
+                patch.object(self.service, "close_tunnel", side_effect=lambda: events.append("close")), \
+                patch("podsponsor_service.transcribe",
+                      side_effect=lambda *a, **k: events.append("work") or self.segments), \
+                self.analysis(), patch("podsponsor_service.time.sleep"):
+            self.service.run(once=False, service_mode=False)
+        self.assertEqual((events[0], events[1], events[-1]), ("open", "work", "close"))
+
+    def test_close_tunnel_kills_a_stuck_process(self):
+        tunnel = MagicMock()
+        tunnel.poll.return_value = None
+        tunnel.wait.side_effect = [subprocess.TimeoutExpired("ssh", 5), 0]
+        self.service.tunnel = tunnel
+        self.service.close_tunnel()
+        tunnel.kill.assert_called_once()
+        self.assertIsNone(self.service.tunnel)
 
     def test_manual_mode_ignores_schedule_logs_verbose_and_exits_when_empty(self):
         self.service.settings["archive"] = True

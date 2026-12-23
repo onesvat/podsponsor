@@ -13,9 +13,9 @@ from podsponsor_youtube import (
 
 
 def test_normalize_playlist_url():
-    watch_url = "https://www.youtube.com/watch?v=59BelzAeTec&list=PL3MElxXutU66YOZG8EzzLryYg7HYNhGrw"
+    watch_url = "https://www.youtube.com/watch?v=abcdefghijk&list=PLexample0123456789"
     assert normalize_playlist_url(watch_url) == (
-        "https://www.youtube.com/playlist?list=PL3MElxXutU66YOZG8EzzLryYg7HYNhGrw"
+        "https://www.youtube.com/playlist?list=PLexample0123456789"
     )
     channel_url = "https://www.youtube.com/@omnibus/videos"
     assert normalize_playlist_url(channel_url) == channel_url
@@ -24,7 +24,7 @@ def test_normalize_playlist_url():
 def test_resolve_target_dir_rejects_escape(tmp_path):
     root = tmp_path / "podcasts"
     root.mkdir()
-    assert resolve_target_dir(root, "Historik") == (root / "Historik").resolve()
+    assert resolve_target_dir(root, "Example") == (root / "Example").resolve()
     with pytest.raises(ValueError):
         resolve_target_dir(root, "../escape")
     with pytest.raises(ValueError):
@@ -36,11 +36,11 @@ def test_resolve_target_dir_rejects_escape(tmp_path):
 def test_build_yt_dlp_command_audio_only_turkish(tmp_path):
     cmd = build_yt_dlp_command(
         {
-            "folder": "Historik - Emrah Safa Gürkan",
-            "url": "https://www.youtube.com/watch?v=59BelzAeTec&list=PL3MElxXutU66YOZG8EzzLryYg7HYNhGrw",
+            "folder": "Example Show",
+            "url": "https://www.youtube.com/watch?v=abcdefghijk&list=PLexample0123456789",
             "max_items": 5,
         },
-        tmp_path / "podcasts" / "Historik - Emrah Safa Gürkan",
+        tmp_path / "podcasts" / "Example Show",
         tmp_path / "staging" / "youtube" / "playlist-0",
         tmp_path / "state" / "youtube-archive.txt",
         defaults={"language": "tr", "audio_quality": "128K"},
@@ -51,7 +51,7 @@ def test_build_yt_dlp_command_audio_only_turkish(tmp_path):
     assert "--extractor-args" in cmd and cmd[cmd.index("--extractor-args") + 1] == "youtube:lang=tr"
     assert "--download-archive" in cmd
     assert "--playlist-end" in cmd and cmd[cmd.index("--playlist-end") + 1] == "5"
-    assert cmd[-1] == "https://www.youtube.com/playlist?list=PL3MElxXutU66YOZG8EzzLryYg7HYNhGrw"
+    assert cmd[-1] == "https://www.youtube.com/playlist?list=PLexample0123456789"
 
 
 class FakeAbs:
@@ -62,7 +62,7 @@ class FakeAbs:
         self.items = [
             {
                 "id": "pod-yt-1",
-                "path": "/podcasts/Historik - Emrah Safa Gürkan",
+                "path": "/podcasts/Example Show",
                 "media": {"tags": [], "episodes": []},
             }
         ]
@@ -102,7 +102,7 @@ def test_sync_playlists_downloads_scans_and_tags(tmp_path):
         commands.append(cmd)
         home_arg = next(arg for arg in cmd if arg.startswith("home:"))
         target = home_arg.removeprefix("home:")
-        (tmp_path / target / "2026-01-01 - Historik 74 [59BelzAeTec].mp3").write_bytes(b"mp3data")
+        (tmp_path / target / "2026-01-01 - Example 74 [abcdefghijk].mp3").write_bytes(b"mp3data")
         return SimpleNamespace(returncode=1, stdout="", stderr="ERROR: [youtube] abc: Video unavailable\n")
 
     result = sync_playlists(
@@ -110,8 +110,8 @@ def test_sync_playlists_downloads_scans_and_tags(tmp_path):
             "language": "tr",
             "playlists": [
                 {
-                    "folder": "Historik - Emrah Safa Gürkan",
-                    "url": "https://www.youtube.com/watch?v=59BelzAeTec&list=PL3MElxXutU66YOZG8EzzLryYg7HYNhGrw",
+                    "folder": "Example Show",
+                    "url": "https://www.youtube.com/watch?v=abcdefghijk&list=PLexample0123456789",
                     "tags": ["podsponsor-summary"],
                 }
             ],
@@ -150,8 +150,8 @@ service:
   library_roots: [{library}]
   youtube:
     playlists:
-      - folder: "Historik - Emrah Safa Gürkan"
-        url: "https://www.youtube.com/playlist?list=PL3MElxXutU66YOZG8EzzLryYg7HYNhGrw"
+      - folder: "Example Show"
+        url: "https://www.youtube.com/playlist?list=PLexample0123456789"
         tags: [podsponsor-summary]
 """,
         encoding="utf-8",
@@ -180,8 +180,8 @@ def _run_with_stderr(tmp_path, stderr):
             "language": "tr",
             "playlists": [
                 {
-                    "folder": "Historik - Emrah Safa Gürkan",
-                    "url": "https://www.youtube.com/playlist?list=PL3MElxXutU66YOZG8EzzLryYg7HYNhGrw",
+                    "folder": "Example Show",
+                    "url": "https://www.youtube.com/playlist?list=PLexample0123456789",
                 }
             ],
         },
@@ -205,4 +205,4 @@ def test_sync_playlists_ignores_localised_private_video_error(tmp_path):
 
 def test_sync_playlists_keeps_unexpected_localised_error(tmp_path):
     result = _run_with_stderr(tmp_path, "ERROR: [youtube] abc: Bilinmeyen bir hata oluştu\n")
-    assert result["errors"] == ["Historik - Emrah Safa Gürkan: ERROR: [youtube] abc: Bilinmeyen bir hata oluştu"]
+    assert result["errors"] == ["Example Show: ERROR: [youtube] abc: Bilinmeyen bir hata oluştu"]

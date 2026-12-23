@@ -92,4 +92,4 @@ uv run pytest
 ## License
 MIT License
 
-HTPC kurulumu ve Audiobookshelf pilotu için [dağıtım adımlarına](deploy/README.md) bakın.
+To run Podsponsor as an Audiobookshelf background service, see the [deployment guide](deploy/README.md).

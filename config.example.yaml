@@ -9,22 +9,21 @@ whisper:
 llm:
   # Summary language (also used in headings). If you want to override the built-in prompt,
   # add `prompt:` here and use `{summary_language}` in the prompt text.
-  summary_language: Turkish
+  summary_language: English
 
   # You can list multiple OpenAI-compatible API endpoints here. 
   # If the first provider hits a Rate Limit, Timeout, or API Error, the script gracefully falls back to the next one in the list.
   providers:
-    # Asıl sağlayıcı: masaüstündeki llama-server (HTPC'den 11234 → 1234 tüneliyle).
-    # llama-server modeli ilk istekte kendisi yükler; 64 bin context, tek paralel istek ve 8 bit
-    # KV cache masaüstündeki model ayarında tanımlı olmalıdır (deploy/README.md).
-    - base_url: http://127.0.0.1:11234/v1
-      model: qwen/qwen3.8-27b
-      api_key: lm-studio
+    # A local OpenAI-compatible server (llama-server, LM Studio, Ollama, vLLM, ...).
+    # Give it enough context for a whole transcript; long episodes can need 40k tokens or more.
+    - base_url: http://127.0.0.1:1234/v1
+      model: your-local-model
+      api_key: not-needed
       timeout_seconds: 1800
       max_retries: 0
-    # Yedek: OpenRouter. `enabled: false` sağlayıcıyı dosyada tutar ama hiç çağırmaz.
+    # Fallback. `enabled: false` keeps a provider in the file without ever calling it.
     - base_url: https://openrouter.ai/api/v1
-      model: deepseek/deepseek-v4.1-flash-1017
+      model: provider/model-name
       api_key_file: ~/.config/podsponsor/openrouter.token
       enabled: false
       # podcast_ids: [audiobookshelf-podcast-id]
@@ -44,7 +43,7 @@ backup:
   # Absolute paths are used as-is.
   location: backup
 
-# Audiobookshelf hizmeti bu ayarları kullanır.
+# Used by the Audiobookshelf service (podsponsor_service.py).
 service:
   state_dir: ~/.local/state/podsponsor
   staging_dir: /path/to/.podsponsor-staging
@@ -53,7 +52,7 @@ service:
   # schedule:
   #   start: "01:00"
   #   end: "08:00"
-  # pilot_episode: Audiobookshelf bölüm kimliği
+  # pilot_episode: audiobookshelf-episode-id
   # acoustic_references: ~/.config/podsponsor/acoustic.json
   audiobookshelf:
     url: http://127.0.0.1:13378
@@ -63,24 +62,26 @@ service:
   whisper:
     url: http://127.0.0.1:18080
     model: large-v3-turbo
-    language: tr
+    # language: en  # detected when left out
     # token_file: ~/.config/podsponsor/whisper.token
-  ssh:
-    target: user@192.0.2.44
-    ports:
-      18080: 8080
-  mqtt:
-    host: 127.0.0.1
-    port: 1883
-  # YouTube oynatma listelerini yalnızca ses (MP3) olarak podcast kütüphanesine indirir.
+  # Optional: forwards local ports to another machine while a job runs (local: remote).
+  # ssh:
+  #   target: user@192.0.2.44
+  #   ports:
+  #     18080: 8080
+  # Optional: status and Home Assistant discovery.
+  # mqtt:
+  #   host: 127.0.0.1
+  #   port: 1883
+  # Optional: downloads YouTube playlists as audio-only (MP3) episodes into the podcast library.
   # youtube:
   #   interval_hours: 6
-  #   language: tr
+  #   # language: en  # language of titles and descriptions
   #   audio_quality: 128K
   #   # library_root: /path/to/podcasts
   #   # cookies_file: ~/.config/podsponsor/youtube-cookies.txt
   #   playlists:
-  #     - folder: "Historik - Emrah Safa Gürkan"
-  #       url: "https://www.youtube.com/playlist?list=PL3MElxXutU66YOZG8EzzLryYg7HYNhGrw"
+  #     - folder: "Example Show"
+  #       url: "https://www.youtube.com/playlist?list=PLAYLIST_ID"
   #       tags: [podsponsor-summary]
   #       # max_items: 10

@@ -8,7 +8,7 @@ from urllib.parse import parse_qs, urlparse
 logger = logging.getLogger(__name__)
 
 DEFAULT_INTERVAL_HOURS = 6
-DEFAULT_LANGUAGE = "tr"
+DEFAULT_LANGUAGE = None  # YouTube's own choice
 DEFAULT_AUDIO_QUALITY = "128K"
 OUTPUT_TEMPLATE = "%(upload_date>%Y-%m-%d,NA)s - %(title).150B [%(id)s].%(ext)s"
 
@@ -25,7 +25,7 @@ BENIGN_ERROR_FRAGMENTS = (
     "this video is not available",
     "has been removed",
     "members-only content",
-    # yt-dlp localises these messages for the extractor language (lang=tr above).
+    # yt-dlp localises these messages for the extractor language (here Turkish).
     "gizli video",
     "video kullanılamıyor",
     "bu video mevcut değil",

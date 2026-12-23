@@ -178,7 +178,7 @@ consecutive parts of the same break into one item. confidence is 0 to 1; use 0.9
 is unmistakably an ad. Return an empty array when there is no ad."""
 
 SUMMARY_TASK = """\
-TASK: SUMMARY (field "summary"), written in Turkish
+TASK: SUMMARY (field "summary"), written in {language}
 Summarise only the editorial content. Leave out every advertisement{ads_note}, sponsor mentions, promotions in \
 the description, timestamps and filler talk.
 - overview: two to four sentences on what the episode is about and its main idea or conclusion.
@@ -288,7 +288,7 @@ def ad_hints(path, segments, corpus, config, references):
 
 
 def analyze(providers, title, description, segments, *, find_ads, summarize, duration=None,
-            repeated=(), acoustic=(), min_ad_duration=0):
+            repeated=(), acoustic=(), min_ad_duration=0, language="English"):
     """One LLM call for the ads, the summary, or both. Returns (cuts, summary, stats)."""
     if not (find_ads or summarize):
         raise ValueError("analyze needs at least one task")
@@ -302,7 +302,8 @@ def analyze(providers, title, description, segments, *, find_ads, summarize, dur
     else:
         transcript = [segment["text"] if isinstance(segment, dict) else segment for segment in segments]
     if summarize:
-        tasks.append(SUMMARY_TASK.format(ads_note=" you marked in \"ads\"" if find_ads else ""))
+        tasks.append(SUMMARY_TASK.format(
+            language=language, ads_note=" you marked in \"ads\"" if find_ads else ""))
         properties["summary"] = SUMMARY_SCHEMA
     schema = {"type": "json_schema", "json_schema": {"name": "episode_analysis", "strict": True, "schema": {
         "type": "object", "properties": properties, "required": list(properties), "additionalProperties": False}}}
@@ -398,19 +399,28 @@ def original_description(description):
     return original
 
 
-def summary_content(summary, original):
+def summary_headings(language):
+    """Overview, takeaways and references headings; English unless translated here."""
+    if str(language).strip().lower() in {"tr", "turkish", "türkçe"}:
+        return "Kısa bakış", "Akılda kalacak noktalar", "Bölümde anılan kaynaklar"
+    return "Overview", "Key takeaways", "Mentioned in this episode"
+
+
+def summary_content(summary, original, language="English"):
+    overview_title, takeaways_title, references_title = summary_headings(language)
+
     def heading(value):
         return f"<p><strong>{value}</strong></p>"
 
-    markdown = ["## Kısa bakış", summary["overview"], "## Akılda kalacak noktalar"]
+    markdown = [f"## {overview_title}", summary["overview"], f"## {takeaways_title}"]
     overview = html.escape(summary["overview"], quote=False)
-    markup = [heading("Kısa bakış"), f"<p>{overview}</p>", heading("Akılda kalacak noktalar")]
+    markup = [heading(overview_title), f"<p>{overview}</p>", heading(takeaways_title)]
     for key in ("takeaways", "references"):
         if key == "references":
             if not summary[key]:
                 break
-            markdown.append("## Bölümde anılan kaynaklar")
-            markup.append(heading("Bölümde anılan kaynaklar"))
+            markdown.append(f"## {references_title}")
+            markup.append(heading(references_title))
         markdown.append("\n".join(f"- {value}" for value in summary[key]))
         items = "".join(f"<li>{html.escape(value, quote=False)}</li>" for value in summary[key])
         markup.append(f"<ul>{items}</ul>")

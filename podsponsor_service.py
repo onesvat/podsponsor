@@ -260,7 +260,8 @@ class Service:
                     episode_providers(self.config, episode.podcast), episode.title,
                     original if original is not None else original_description(episode.description), segments,
                     find_ads=True, summarize=original is not None, duration=duration, repeated=repeated,
-                    acoustic=acoustic, min_ad_duration=self.config.min_ad_duration)
+                    acoustic=acoustic, min_ad_duration=self.config.min_ad_duration,
+                    language=self.config.summary_lang)
                 if value is not None:
                     checkpoint["summary"] = {"original": original, "value": value, "ads_removed": True}
                     queue.checkpoint(job_id, checkpoint)
@@ -289,11 +290,11 @@ class Service:
                 if not clean:
                     raise ReviewRequired("Özet için temiz transkript boş")
                 _, value, _ = analyze(episode_providers(self.config, current.podcast), current.title, original,
-                                      clean, find_ads=False, summarize=True)
+                                      clean, find_ads=False, summarize=True, language=self.config.summary_lang)
                 cached = {"original": original, "value": value}
                 checkpoint["summary"] = cached
                 queue.checkpoint(job_id, checkpoint)
-            markdown, description = summary_content(cached["value"], original)
+            markdown, description = summary_content(cached["value"], original, self.config.summary_lang)
             current = self.refresh(episode, SUMMARY)
             if original_description(current.description) != original:
                 raise EpisodeChanged("Bölüm açıklaması özet hazırlanırken değişti")
@@ -574,7 +575,8 @@ class Service:
             cuts, summary, stats = analyze(
                 episode_providers(self.config, episode.podcast), episode.title,
                 original_description(episode.description), segments, find_ads=True, summarize=True,
-                duration=duration, repeated=repeated, acoustic=acoustic, min_ad_duration=self.config.min_ad_duration)
+                duration=duration, repeated=repeated, acoustic=acoustic, min_ad_duration=self.config.min_ad_duration,
+                language=self.config.summary_lang)
             print(json.dumps({"id": episode.id, "title": episode.title,
                               "duration": duration, "cuts": cuts, "summary": summary, "llm": stats,
                               "segments": [segment for segment in segments if any(

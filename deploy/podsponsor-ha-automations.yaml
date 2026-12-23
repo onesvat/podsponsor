@@ -1,5 +1,5 @@
 - id: podsponsor_heartbeat_missing
-  alias: PodSponsor durum bildirimi kesildi
+  alias: PodSponsor stopped reporting
   triggers:
     - trigger: template
       value_template: >
@@ -9,10 +9,10 @@
     - action: notify.mobile_app_your_phone
       data:
         title: PodSponsor
-        message: HTPC’deki servis 15 dakikadır durum bildirmiyor.
+        message: The service has not reported its status for 15 minutes.
 
 - id: podsponsor_new_episode_delayed
-  alias: PodSponsor yeni bölüm kuyrukta bekliyor
+  alias: PodSponsor episode is stuck in the queue
   triggers:
     - trigger: template
       value_template: "{{ states('sensor.podsponsor_oldest_new_seconds') | int(0) >= 86400 }}"
@@ -20,4 +20,4 @@
     - action: notify.mobile_app_your_phone
       data:
         title: PodSponsor
-        message: Yeni bir podcast bölümü 24 saattir kuyrukta bekliyor.
+        message: A new podcast episode has been waiting for 24 hours.
