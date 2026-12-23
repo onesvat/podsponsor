@@ -6,6 +6,7 @@ import json
 import logging
 import math
 import os
+import socket
 import stat
 import subprocess
 import time
@@ -417,15 +418,12 @@ class Service:
                 start_background_service()
 
     def loop(self, queue, once, service_mode=False):
-        with (concurrent.futures.ThreadPoolExecutor(max_workers=1) as worker,
-              concurrent.futures.ThreadPoolExecutor(max_workers=1) as youtube_worker):
-            try:
+        try:
+            with (concurrent.futures.ThreadPoolExecutor(max_workers=1) as worker,
+                  concurrent.futures.ThreadPoolExecutor(max_workers=1) as youtube_worker):
                 self.run_loop(queue, once, worker, service_mode=service_mode, youtube_worker=youtube_worker)
-            finally:
-                tunnel = getattr(self, "tunnel", None)
-                if tunnel is not None and tunnel.poll() is None:
-                    tunnel.terminate()
-                    tunnel.wait(timeout=5)
+        finally:
+            self.close_tunnel()
 
     def run_loop(self, queue, once, worker, service_mode=False, youtube_worker=None):
         archive = self.settings.get("archive", False)
@@ -440,9 +438,6 @@ class Service:
         youtube_future = None
         while True:
             now = time.monotonic()
-            if now >= tunnel_after:
-                self.ensure_tunnel()
-                tunnel_after = now + 30
             if youtube_future is not None and youtube_future.done():
                 try:
                     result = youtube_future.result()
@@ -481,7 +476,14 @@ class Service:
             if job_future is None and not queue.meta("poll_error") and (once or in_window):
                 job = queue.pending(archive, pilot)
                 if job:
+                    self.ensure_tunnel()
+                    tunnel_after = now + 30
                     job_future = worker.submit(self.work, job, verbose)
+            if job_future is None:
+                self.close_tunnel()
+            elif now >= tunnel_after:
+                self.ensure_tunnel()
+                tunnel_after = now + 30
             if now >= heartbeat_after:
                 self.publish(queue.status(job_future is not None, archive, pilot, in_window=in_window), discovery)
                 discovery = False
@@ -497,6 +499,17 @@ class Service:
                             status["state"], status["pending"], status["review_count"])
                 return
             time.sleep(2)
+
+    def close_tunnel(self):
+        tunnel = getattr(self, "tunnel", None)
+        if tunnel is not None and tunnel.poll() is None:
+            tunnel.terminate()
+            try:
+                tunnel.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                tunnel.kill()
+                tunnel.wait()
+        self.tunnel = None
 
     def ensure_tunnel(self):
         ssh = self.settings.get("ssh")
@@ -515,6 +528,14 @@ class Service:
              *forwards, target],
             stdin=subprocess.DEVNULL,
         )
+        deadline = time.monotonic() + 5
+        for local in ssh["ports"]:
+            while self.tunnel.poll() is None and time.monotonic() < deadline:
+                with socket.socket() as probe:
+                    probe.settimeout(0.1)
+                    if probe.connect_ex(("127.0.0.1", int(local))) == 0:
+                        break
+                time.sleep(0.05)
 
     def audit(self):
         for item in self.abs.podcasts():
